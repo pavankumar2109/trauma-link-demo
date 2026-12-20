@@ -1,0 +1,576 @@
+"""Comprehensive pytest suite for enhanced TRAUMA-LINK backend."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import sessionmaker
+
+import main as app_main
+from auth import hash_password
+from database import Base, get_db, run_migrations
+from models import Capability, Hospital, Recommendation, Specialist, StaffCheckIn, User
+from services.freshness import compute_freshness_state
+from services.predictor import FreshnessModelService, model_service
+from services.routing import compute_route
+
+
+@pytest.fixture()
+def test_env(tmp_path: Path):
+    """Create an isolated SQLite test database and FastAPI TestClient."""
+    db_file = tmp_path / "test_trauma_link.db"
+    db_url = f"sqlite:///{db_file}"
+    engine = create_engine(db_url, connect_args={"check_same_thread": False}, future=True)
+
+    @event.listens_for(Engine, "connect")
+    def _fk_pragma(dbapi_connection, _conn_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.close()
+
+    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
+    Base.metadata.create_all(bind=engine)
+
+    def _override_get_db():
+        db = TestingSessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app_main.app.dependency_overrides[get_db] = _override_get_db
+
+    # Ensure ML model is loaded once for tests
+    if not model_service.loaded:
+        model_service.load()
+
+    with TestClient(app_main.app) as client:
+        yield client, TestingSessionLocal, engine
+
+    app_main.app.dependency_overrides.clear()
+    engine.dispose()
+
+
+def _seed_test_hospitals(session_factory):
+    """Seed minimal clearly labelled demo hospitals covering Current, Stale, Expired, Unknown."""
+    now = datetime.now(timezone.utc)
+    db = session_factory()
+    try:
+        h1 = Hospital(
+            code="TEST-H1",
+            name="[DEMO] Close Current Hospital",
+            address="1 Test St",
+            city="TestCity",
+            state="TS",
+            latitude=28.6139,
+            longitude=77.2090,
+            is_demo=True,
+        )
+        h2 = Hospital(
+            code="TEST-H2",
+            name="[DEMO] Far Current Hospital",
+            address="2 Test St",
+            city="TestCity",
+            state="TS",
+            latitude=28.6800,
+            longitude=77.2800,
+            is_demo=True,
+        )
+        h3 = Hospital(
+            code="TEST-H3",
+            name="[DEMO] Stale Hospital",
+            address="3 Test St",
+            city="TestCity",
+            state="TS",
+            latitude=28.6150,
+            longitude=77.2100,
+            is_demo=True,
+        )
+        h4 = Hospital(
+            code="TEST-H4",
+            name="[DEMO] Expired Hospital",
+            address="4 Test St",
+            city="TestCity",
+            state="TS",
+            latitude=28.6140,
+            longitude=77.2095,
+            is_demo=True,
+        )
+        db.add_all([h1, h2, h3, h4])
+        db.flush()
+
+        admin = User(
+            username="admin1",
+            email="admin1@test.local",
+            full_name="Admin One",
+            hashed_password=hash_password("adminpass"),
+            role="admin",
+            hospital_id=None,
+        )
+        staff1 = User(
+            username="staff1",
+            email="staff1@test.local",
+            full_name="Staff One",
+            hashed_password=hash_password("pass123"),
+            role="hospital_staff",
+            hospital_id=h1.id,
+        )
+        viewer = User(
+            username="viewer1",
+            email="viewer1@test.local",
+            full_name="Viewer One",
+            hashed_password=hash_password("pass123"),
+            role="viewer",
+            hospital_id=None,
+        )
+        db.add_all([admin, staff1, viewer])
+        db.flush()
+
+        for cap, mins in [("trauma_bay", 5), ("ct_scan", 10), ("blood_bank", 15)]:
+            db.add(
+                Capability(
+                    hospital_id=h1.id,
+                    capability_type=cap,
+                    status="available",
+                    source="staff_self_reported",
+                    is_self_reported=True,
+                    last_updated_at=now - timedelta(minutes=mins),
+                    last_updated_by_id=staff1.id,
+                    previous_status="available",
+                    previous_status_changes=1,
+                    historical_checkin_frequency=3.0,
+                )
+            )
+        for cap, mins in [("trauma_bay", 2), ("ct_scan", 3), ("blood_bank", 4)]:
+            db.add(
+                Capability(
+                    hospital_id=h2.id,
+                    capability_type=cap,
+                    status="available",
+                    source="staff_self_reported",
+                    is_self_reported=True,
+                    last_updated_at=now - timedelta(minutes=mins),
+                    previous_status="available",
+                    previous_status_changes=0,
+                    historical_checkin_frequency=4.0,
+                )
+            )
+        db.add(
+            Capability(
+                hospital_id=h3.id,
+                capability_type="trauma_bay",
+                status="available",
+                last_updated_at=now - timedelta(minutes=50),
+                previous_status="available",
+            )
+        )
+        db.add(
+            Capability(
+                hospital_id=h3.id,
+                capability_type="ct_scan",
+                status="available",
+                last_updated_at=now - timedelta(minutes=5),
+            )
+        )
+        db.add(
+            Capability(
+                hospital_id=h3.id,
+                capability_type="blood_bank",
+                status="available",
+                last_updated_at=now - timedelta(minutes=5),
+            )
+        )
+        db.add(
+            Capability(
+                hospital_id=h4.id,
+                capability_type="trauma_bay",
+                status="available",
+                last_updated_at=now - timedelta(minutes=200),
+            )
+        )
+        db.add(
+            Capability(
+                hospital_id=h4.id,
+                capability_type="ct_scan",
+                status="available",
+                last_updated_at=None,
+            )
+        )
+        db.add(
+            Specialist(
+                hospital_id=h1.id,
+                specialty="trauma_surgery",
+                name="Dr. Demo",
+                on_call_status="on_call",
+                last_updated_at=now,
+            )
+        )
+        db.commit()
+        return h1.id, h2.id, h3.id, h4.id
+    finally:
+        db.close()
+
+
+def _get_token(client: TestClient, username: str, password: str) -> str:
+    res = client.post("/auth/token", data={"username": username, "password": password})
+    assert res.status_code == 200, res.text
+    return res.json()["access_token"]
+
+
+@pytest.fixture()
+def disable_osrm(monkeypatch):
+    """Avoid real external network calls in non-routing unit tests."""
+    import services.routing as routing_mod
+
+    monkeypatch.setattr(routing_mod, "OSRM_ENABLED", False)
+
+
+def test_health_and_evaluation(test_env):
+    client, _, _ = test_env
+    res = client.get("/health")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["database_connected"] is True
+    assert body["ml_model_loaded"] is True
+    assert body["freshness_mode"] == "hybrid_rule_based_with_ml_advisory"
+
+    eval_res = client.get("/evaluation")
+    assert eval_res.status_code == 200
+    eval_body = eval_res.json()
+    assert eval_body["ml_model_info"]["model_loaded"] is True
+    assert "unsupported_capability_types" in eval_body["ml_model_info"]
+    assert "operating_theater" in eval_body["ml_model_info"]["unsupported_capability_types"]
+
+
+def test_model_prediction_fallback_and_unsupported_capabilities(tmp_path: Path):
+    assert model_service.loaded is True
+    result = model_service.predict_staleness_probability(
+        {
+            "capability_type": "ICU_Bed",
+            "previous_status": "Available",
+            "hour_of_day": 14,
+            "day_of_week": 2,
+            "minutes_since_update": 120,
+            "previous_status_changes": 2,
+            "historical_checkin_frequency": 2.5,
+        }
+    )
+    assert result.model_loaded is True
+    assert result.fallback_mode is False
+    assert 0.0 <= result.predicted_probability <= 1.0
+    assert result.predicted_class in (0, 1)
+
+    # Unsupported / clinically distinct capability types must NOT be silently aliased
+    for unsup in ("operating_theater", "cath_lab", "burn_unit", "emergency_ventilator", "unknown_device"):
+        r = model_service.predict_for_capability(
+            capability_type=unsup,
+            previous_status="available",
+            minutes_since_update=15.0,
+        )
+        assert r.fallback_mode is True
+        assert r.ml_mapping_status == "unsupported"
+        assert r.predicted_probability is None
+
+    # Out-of-range numeric validation
+    bad = model_service.predict_staleness_probability(
+        {
+            "capability_type": "ICU_Bed",
+            "previous_status": "Available",
+            "hour_of_day": 25,
+            "day_of_week": 2,
+            "minutes_since_update": 10,
+            "previous_status_changes": 0,
+            "historical_checkin_frequency": 1.0,
+        }
+    )
+    assert bad.fallback_mode is True
+    assert bad.error is not None
+
+    # Missing model file falls back safely
+    missing_svc = FreshnessModelService(
+        model_path=tmp_path / "does_not_exist.joblib",
+        feature_definitions_path=tmp_path / "no_defs.json",
+        model_metadata_path=tmp_path / "no_meta.json",
+    )
+    assert missing_svc.load() is False
+    fb = missing_svc.predict_for_capability("trauma_bay", "available", 20.0)
+    assert fb.model_loaded is False
+    assert fb.fallback_mode is True
+
+
+def test_hospitals_rbac_and_freshness(test_env):
+    client, session_factory, _ = test_env
+    _seed_test_hospitals(session_factory)
+
+    create_payload = {
+        "code": "DEMO-NEW-01",
+        "name": "[DEMO] New Trauma Unit",
+        "address": "10 Main Rd",
+        "city": "MetroDemo",
+        "state": "DemoState",
+        "latitude": 28.62,
+        "longitude": 77.21,
+        "capabilities": [{"capability_type": "trauma_bay", "status": "available"}],
+        "specialists": [{"specialty": "neurosurgery", "name": "Dr. Test", "on_call_status": "on_call"}],
+    }
+    # Unauthenticated -> 401
+    assert client.post("/hospitals", json=create_payload).status_code == 401
+    # Non-admin -> 403
+    staff_tok = _get_token(client, "staff1", "pass123")
+    assert client.post("/hospitals", headers={"Authorization": f"Bearer {staff_tok}"}, json=create_payload).status_code == 403
+
+    # Admin -> 201
+    admin_tok = _get_token(client, "admin1", "adminpass")
+    res = client.post("/hospitals", headers={"Authorization": f"Bearer {admin_tok}"}, json=create_payload)
+    assert res.status_code == 201
+    hosp = res.json()
+    assert hosp["is_demo"] is True
+    assert hosp["capabilities"][0]["data_label"] == "self-reported"
+    assert client.post("/hospitals", headers={"Authorization": f"Bearer {admin_tok}"}, json=create_payload).status_code == 409
+
+    # Freshness endpoint
+    fresh_res = client.get(f"/freshness/{hosp['id']}")
+    assert fresh_res.status_code == 200
+    assert fresh_res.json()["capabilities"][0]["ml_staleness_advisory"]["model_loaded"] is True
+
+
+def test_checkins_rbac_rolling_24h_and_spoof_prevention(test_env):
+    client, session_factory, _ = test_env
+    h1_id, h2_id, _, _ = _seed_test_hospitals(session_factory)
+
+    # Seed one old check-in (>24h ago) that must NOT count in rolling 24h frequency
+    db = session_factory()
+    try:
+        db.add(
+            StaffCheckIn(
+                hospital_id=h1_id,
+                capability_type="trauma_bay",
+                reported_by_name="Old Staff",
+                reported_status="available",
+                created_at=datetime.now(timezone.utc) - timedelta(hours=30),
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    # Unauthenticated GET /checkins & POST /checkins -> 401
+    assert client.get("/checkins").status_code == 401
+    assert client.post("/checkins", json={"hospital_id": h1_id, "capability_type": "trauma_bay", "reported_status": "limited"}).status_code == 401
+
+    # Viewer -> 403
+    viewer_tok = _get_token(client, "viewer1", "pass123")
+    assert client.post("/checkins", headers={"Authorization": f"Bearer {viewer_tok}"}, json={"hospital_id": h1_id, "capability_type": "trauma_bay", "reported_status": "limited"}).status_code == 403
+
+    # Staff trying to update wrong hospital -> 403
+    staff_tok = _get_token(client, "staff1", "pass123")
+    assert client.post("/checkins", headers={"Authorization": f"Bearer {staff_tok}"}, json={"hospital_id": h2_id, "capability_type": "trauma_bay", "reported_status": "available"}).status_code == 403
+
+    # Authorized staff updates twice (attempting to spoof verified_audit on first call)
+    r1 = client.post(
+        "/checkins",
+        headers={"Authorization": f"Bearer {staff_tok}"},
+        json={"hospital_id": h1_id, "capability_type": "trauma_bay", "reported_status": "limited", "source": "verified_audit"},
+    )
+    assert r1.status_code == 201
+    assert r1.json()["is_self_reported"] is True
+    assert r1.json()["data_label"] == "self-reported"
+
+    r2 = client.post(
+        "/checkins",
+        headers={"Authorization": f"Bearer {staff_tok}"},
+        json={"hospital_id": h1_id, "capability_type": "trauma_bay", "reported_status": "available"},
+    )
+    assert r2.status_code == 201
+
+    # Rolling 24h frequency should equal 2 (the 30h-old entry is excluded!)
+    db = session_factory()
+    try:
+        cap = db.query(Capability).filter(Capability.hospital_id == h1_id, Capability.capability_type == "trauma_bay").first()
+        assert cap.historical_checkin_frequency == 2.0
+    finally:
+        db.close()
+
+    # Authenticated GET /checkins returns persisted rows
+    logs = client.get("/checkins", headers={"Authorization": f"Bearer {staff_tok}"})
+    assert logs.status_code == 200
+    assert len(logs.json()) == 3
+
+
+def test_osrm_routing_success_timeout_invalid_and_noroute(monkeypatch):
+    import services.routing as routing_mod
+
+    monkeypatch.setattr(routing_mod, "OSRM_ENABLED", True)
+
+    def _mock_client(handler):
+        return httpx.Client(transport=httpx.MockTransport(handler))
+
+    # 1. Success
+    def ok_handler(request):
+        return httpx.Response(200, json={"code": "Ok", "routes": [{"distance": 6420.0, "duration": 780.0}]})
+
+    res_ok = compute_route(28.6139, 77.2090, 28.6500, 77.2300, client=_mock_client(ok_handler))
+    assert res_ok.routing_source == "osrm"
+    assert res_ok.osrm_used is True
+    assert res_ok.road_distance_km == 6.42
+    assert res_ok.estimated_travel_minutes == 16.0  # 13 min + 3 min dispatch buffer
+
+    # 2. Timeout
+    def timeout_handler(request):
+        raise httpx.ReadTimeout("Simulated timeout")
+
+    res_to = compute_route(28.6139, 77.2090, 28.6500, 77.2300, client=_mock_client(timeout_handler))
+    assert res_to.routing_source == "straight_line_estimate_fallback"
+    assert res_to.osrm_used is False
+    assert res_to.road_distance_km is None  # Straight-line is NEVER reported as road distance
+
+    # 3. Invalid JSON
+    def bad_json_handler(request):
+        return httpx.Response(200, content=b"not-valid-json")
+
+    res_bad = compute_route(28.6139, 77.2090, 28.6500, 77.2300, client=_mock_client(bad_json_handler))
+    assert res_bad.routing_source == "straight_line_estimate_fallback"
+    assert res_bad.road_distance_km is None
+
+    # 4. NoRoute / empty routes
+    def noroute_handler(request):
+        return httpx.Response(200, json={"code": "NoRoute", "routes": []})
+
+    res_nr = compute_route(28.6139, 77.2090, 28.6500, 77.2300, client=_mock_client(noroute_handler))
+    assert res_nr.routing_source == "straight_line_estimate_fallback"
+    assert res_nr.road_distance_km is None
+
+
+def test_incident_recommendation_ranking_refusal_and_boundaries(test_env, disable_osrm):
+    client, session_factory, _ = test_env
+    h1_id, h2_id, h3_id, h4_id = _seed_test_hospitals(session_factory)
+
+    # Exact freshness boundaries
+    now = datetime.now(timezone.utc)
+    assert compute_freshness_state("trauma_bay", now - timedelta(minutes=30), now)[0] == "Current"
+    assert compute_freshness_state("trauma_bay", now - timedelta(minutes=30.01), now)[0] == "Stale"
+    assert compute_freshness_state("trauma_bay", now - timedelta(minutes=90), now)[0] == "Stale"
+    assert compute_freshness_state("trauma_bay", now - timedelta(minutes=90.01), now)[0] == "Expired"
+    assert compute_freshness_state("trauma_bay", None, now)[0] == "Unknown"
+
+    # Full incident -> recommend workflow
+    inc_res = client.post(
+        "/incidents",
+        json={"category": "road_traffic_accident", "severity": "critical", "latitude": 28.6139, "longitude": 77.2090},
+    )
+    assert inc_res.status_code == 201
+    inc_id = inc_res.json()["id"]
+
+    rec_res = client.post("/recommend", json={"incident_id": inc_id})
+    assert rec_res.status_code == 200
+    rec = rec_res.json()
+    assert rec["match_found"] is True
+    assert [r["hospital_id"] for r in rec["recommendations"]] == [h1_id, h2_id]
+    assert {e["hospital_id"] for e in rec["excluded_hospitals"]} == {h3_id, h4_id}
+    # Because OSRM is disabled, road_distance_km must be None (never straight-line)
+    assert rec["recommendations"][0]["road_distance_km"] is None
+    assert rec["recommendations"][0]["routing_source"] == "straight_line_estimate_fallback"
+
+    # Refusal scenario
+    ref = client.post("/recommend", json={"latitude": 28.6139, "longitude": 77.2090, "category": "burn_injury"}).json()
+    assert ref["match_found"] is False
+    assert "no trustworthy match" in ref["message"].lower()
+    assert "108/112" in ref["message"]
+
+
+def test_register_privilege_escalation_blocked(test_env):
+    client, _, _ = test_env
+    assert client.post("/auth/register", json={"username": "bad1", "email": "b1@t.co", "full_name": "B", "password": "password123", "role": "admin"}).status_code == 403
+    assert client.post("/auth/register", json={"username": "bad2", "email": "b2@t.co", "full_name": "B", "password": "password123", "role": "hospital_staff", "hospital_id": 1}).status_code == 403
+    ok = client.post("/auth/register", json={"username": "viewer_ok", "email": "v@t.co", "full_name": "V", "password": "password123", "role": "viewer"})
+    assert ok.status_code == 201
+    assert ok.json()["role"] == "viewer"
+
+
+def test_concurrent_checkins_integrity(test_env):
+    client, session_factory, _ = test_env
+    h1_id, _, _, _ = _seed_test_hospitals(session_factory)
+    staff_tok = _get_token(client, "staff1", "pass123")
+
+    def send_checkin(idx: int) -> int:
+        r = client.post(
+            "/checkins",
+            headers={"Authorization": f"Bearer {staff_tok}"},
+            json={
+                "hospital_id": h1_id,
+                "capability_type": "ct_scan",
+                "reported_status": "available" if idx % 2 == 0 else "limited",
+                "notes": f"concurrent-{idx}",
+            },
+        )
+        return r.status_code
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        statuses = list(pool.map(send_checkin, range(4)))
+
+    assert all(code == 201 for code in statuses)
+    db = session_factory()
+    try:
+        rows = db.query(StaffCheckIn).filter(StaffCheckIn.hospital_id == h1_id, StaffCheckIn.capability_type == "ct_scan").all()
+        assert len(rows) == 4
+    finally:
+        db.close()
+
+
+def test_safe_idempotent_migration_preserves_data(tmp_path: Path):
+    db_file = tmp_path / "legacy.db"
+    eng = create_engine(f"sqlite:///{db_file}", future=True)
+    with eng.begin() as conn:
+        # Simulate legacy recommendations table without new routing columns
+        conn.execute(
+            text(
+                """
+                CREATE TABLE recommendations (
+                    id INTEGER PRIMARY KEY,
+                    incident_id INTEGER NOT NULL,
+                    hospital_id INTEGER,
+                    matched BOOLEAN NOT NULL,
+                    rank INTEGER,
+                    estimated_travel_minutes FLOAT,
+                    distance_km FLOAT,
+                    freshness_score FLOAT,
+                    composite_score FLOAT,
+                    reasons_json TEXT NOT NULL,
+                    disclaimer VARCHAR(500) NOT NULL,
+                    created_at TIMESTAMP
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO recommendations (id, incident_id, hospital_id, matched, reasons_json, disclaimer)
+                VALUES (1, 1, 1, 1, '["legacy row"]', 'prototype')
+                """
+            )
+        )
+
+    applied1 = run_migrations(eng)
+    assert "002_recommendation_routing_columns" in applied1
+    # Running again is idempotent
+    applied2 = run_migrations(eng)
+    assert applied2 == []
+
+    with eng.connect() as conn:
+        row = conn.execute(text("SELECT id, reasons_json, road_distance_km, routing_source FROM recommendations WHERE id=1")).fetchone()
+        assert row is not None
+        assert row[0] == 1
+        assert row[1] == '["legacy row"]'
+        assert row[2] is None
+        assert row[3] is None
+    eng.dispose()

@@ -1,0 +1,11 @@
+{
+    "Gradient_Boosting_Tuned": {
+        "Accuracy": 0.8185,
+        "Precision": 0.2956521739130435,
+        "Recall": 0.4594594594594595,
+        "F1-Score": 0.35978835978835977,
+        "ROC-AUC": 0.7745239615318357,
+        "PR-AUC": 0.2903887986518115,
+        "Decision_Threshold": 0.2558890487358014
+    }
+}

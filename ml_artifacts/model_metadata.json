@@ -1,0 +1,20 @@
+{
+    "data_source_provenance": "No real-world clinical datasets containing longitudinal status updates are publicly available due to HIPAA privacy restrictions. Dataset is currently synthetic.",
+    "dataset_license": "N/A - Synthetic Dataset",
+    "dataset_collection_date": "N/A",
+    "python_version": "3.13.18 (main, Oct 26 2026, 15:28:15) [GCC 13.3.0]",
+    "dependencies": {
+        "scikit-learn": "1.6.1",
+        "numpy": "2.4.6",
+        "pandas": "2.2.3",
+        "joblib": "1.6.0"
+    },
+    "model_type": "Gradient Boosting Classifier (SMOTE-Balanced Prototype)",
+    "training_configuration": {
+        "n_estimators": 150,
+        "learning_rate": 0.08,
+        "max_depth": 5,
+        "random_seed": 42,
+        "smote_sampling_strategy": 0.35
+    }
+}

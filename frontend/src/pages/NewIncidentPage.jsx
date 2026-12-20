@@ -1,0 +1,331 @@
+import React, { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { Loader2, MapPin, PhoneCall, PlusCircle, ShieldAlert } from 'lucide-react'
+import { extractErrorMessage, traumaApi } from '../services/api'
+import { humanizeLabel } from '../utils/format'
+import { ErrorAlert } from '../components/States'
+
+const SEVERITIES = ['critical', 'high', 'moderate', 'low']
+
+export default function NewIncidentPage() {
+  const navigate = useNavigate()
+  const [mappings, setMappings] = useState({})
+  const [allCapabilities, setAllCapabilities] = useState([])
+  const [category, setCategory] = useState('road_traffic_accident')
+  const [severity, setSeverity] = useState('critical')
+  const [selectedCaps, setSelectedCaps] = useState([])
+  const [latitude, setLatitude] = useState('28.6139')
+  const [longitude, setLongitude] = useState('77.2090')
+  const [locationDescription, setLocationDescription] = useState('')
+  const [notes, setNotes] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
+  const [fieldErrors, setFieldErrors] = useState({})
+
+  useEffect(() => {
+    let active = true
+    traumaApi
+      .getEvaluation()
+      .then((data) => {
+        if (!active) return
+        const map = data.incident_capability_mappings || {}
+        setMappings(map)
+        const caps = Object.keys(data.freshness_thresholds_minutes || {}).filter(
+          (c) => c !== 'default'
+        )
+        setAllCapabilities(caps)
+        if (map.road_traffic_accident) {
+          setSelectedCaps(map.road_traffic_accident)
+        }
+      })
+      .catch(() => {
+        // Leave empty if backend unreachable; submit will show clear error
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const handleCategoryChange = (nextCategory) => {
+    setCategory(nextCategory)
+    setSelectedCaps(mappings[nextCategory] || ['trauma_bay'])
+  }
+
+  const toggleCap = (cap) => {
+    setSelectedCaps((prev) =>
+      prev.includes(cap) ? prev.filter((c) => c !== cap) : [...prev, cap]
+    )
+  }
+
+  const validate = () => {
+    const errs = {}
+    const lat = Number(latitude)
+    const lon = Number(longitude)
+    if (!category.trim()) errs.category = 'Select an incident category.'
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+      errs.latitude = 'Latitude must be a number between -90 and 90.'
+    }
+    if (!Number.isFinite(lon) || lon < -180 || lon > 180) {
+      errs.longitude = 'Longitude must be a number between -180 and 180.'
+    }
+    if (selectedCaps.length === 0) {
+      errs.capabilities = 'Select at least one required capability.'
+    }
+    setFieldErrors(errs)
+    return Object.keys(errs).length === 0
+  }
+
+  const handleSubmit = async (e) => {
+    e.preventDefault()
+    setError('')
+    if (!validate()) return
+
+    setSubmitting(true)
+    try {
+      const incident = await traumaApi.createIncident({
+        category,
+        severity,
+        latitude: Number(latitude),
+        longitude: Number(longitude),
+        location_description: locationDescription.trim() || undefined,
+        notes: notes.trim() || undefined,
+      })
+
+      const recResult = await traumaApi.recommend({
+        incident_id: incident.id,
+        required_capabilities_override: selectedCaps,
+      })
+
+      const capsQuery = encodeURIComponent(selectedCaps.join(','))
+      navigate(`/recommendations/${incident.id}?caps=${capsQuery}`, {
+        state: { incident, recommendation: recResult },
+      })
+    } catch (err) {
+      setError(extractErrorMessage(err, 'Failed to submit incident.'))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const categories = Object.keys(mappings).length > 0
+    ? Object.keys(mappings)
+    : ['road_traffic_accident', 'major_trauma', 'head_injury', 'cardiac_emergency', 'stroke', 'burn_injury']
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+          Create Emergency Incident
+        </h1>
+        <p className="mt-1 text-sm text-slate-600">
+          Submit an incident to the live FastAPI backend and evaluate eligible hospitals using
+          deterministic freshness rules and OSRM routing.
+        </p>
+      </div>
+
+      <div className="flex items-start gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-900">
+        <PhoneCall className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
+        <div>
+          <strong>Immediate life-safety rule:</strong> Always initiate emergency dispatch via{' '}
+          <strong>108 / 112</strong> first. Never delay patient care while waiting for this
+          prototype tool.
+        </div>
+      </div>
+
+      {error && <ErrorAlert title="Submission failed" message={error} />}
+
+      <form
+        onSubmit={handleSubmit}
+        className="space-y-6 rounded-xl border border-slate-200 bg-white p-6 shadow-xs"
+      >
+        <div className="grid gap-5 sm:grid-cols-2">
+          <div>
+            <label htmlFor="category" className="block text-sm font-semibold text-slate-800">
+              Incident Type
+            </label>
+            <select
+              id="category"
+              value={category}
+              onChange={(e) => handleCategoryChange(e.target.value)}
+              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-red-500 focus:outline-hidden focus:ring-2 focus:ring-red-200"
+            >
+              {categories.map((cat) => (
+                <option key={cat} value={cat}>
+                  {humanizeLabel(cat)}
+                </option>
+              ))}
+            </select>
+            {fieldErrors.category && (
+              <p className="mt-1 text-xs font-medium text-red-600">{fieldErrors.category}</p>
+            )}
+          </div>
+
+          <div>
+            <label htmlFor="severity" className="block text-sm font-semibold text-slate-800">
+              Patient Condition / Severity
+            </label>
+            <select
+              id="severity"
+              value={severity}
+              onChange={(e) => setSeverity(e.target.value)}
+              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-red-500 focus:outline-hidden focus:ring-2 focus:ring-red-200"
+            >
+              {SEVERITIES.map((sev) => (
+                <option key={sev} value={sev}>
+                  {humanizeLabel(sev)}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* Required Capabilities */}
+        <div>
+          <div className="flex items-center justify-between">
+            <label className="block text-sm font-semibold text-slate-800">
+              Required Medical Capabilities
+            </label>
+            <span className="text-xs text-slate-500">
+              Pre-filled from backend prototype mapping
+            </span>
+          </div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {(allCapabilities.length > 0
+              ? allCapabilities
+              : ['trauma_bay', 'ct_scan', 'blood_bank', 'operating_theater', 'icu', 'burn_unit']
+            ).map((cap) => {
+              const active = selectedCaps.includes(cap)
+              return (
+                <button
+                  key={cap}
+                  type="button"
+                  onClick={() => toggleCap(cap)}
+                  className={`rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                    active
+                      ? 'border-red-600 bg-red-600 text-white'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {humanizeLabel(cap)}
+                </button>
+              )
+            })}
+          </div>
+          {fieldErrors.capabilities && (
+            <p className="mt-1 text-xs font-medium text-red-600">{fieldErrors.capabilities}</p>
+          )}
+        </div>
+
+        {/* Coordinates */}
+        <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-800">
+              <MapPin className="h-4 w-4 text-red-600" />
+              Incident Location (WGS84)
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setLatitude('28.6139')
+                setLongitude('77.2090')
+              }}
+              className="text-xs font-semibold text-red-600 hover:underline"
+            >
+              Use Demo Origin (28.6139, 77.2090)
+            </button>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="latitude" className="block text-xs font-semibold text-slate-700">
+                Latitude (-90 to 90)
+              </label>
+              <input
+                id="latitude"
+                type="number"
+                step="any"
+                value={latitude}
+                onChange={(e) => setLatitude(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm focus:border-red-500 focus:outline-hidden focus:ring-2 focus:ring-red-200"
+              />
+              {fieldErrors.latitude && (
+                <p className="mt-1 text-xs font-medium text-red-600">{fieldErrors.latitude}</p>
+              )}
+            </div>
+            <div>
+              <label htmlFor="longitude" className="block text-xs font-semibold text-slate-700">
+                Longitude (-180 to 180)
+              </label>
+              <input
+                id="longitude"
+                type="number"
+                step="any"
+                value={longitude}
+                onChange={(e) => setLongitude(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm focus:border-red-500 focus:outline-hidden focus:ring-2 focus:ring-red-200"
+              />
+              {fieldErrors.longitude && (
+                <p className="mt-1 text-xs font-medium text-red-600">{fieldErrors.longitude}</p>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label
+              htmlFor="location_description"
+              className="block text-sm font-semibold text-slate-800"
+            >
+              Location Description (optional)
+            </label>
+            <input
+              id="location_description"
+              type="text"
+              value={locationDescription}
+              onChange={(e) => setLocationDescription(e.target.value)}
+              placeholder="e.g., Ring Road Flyover Junction"
+              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-red-500 focus:outline-hidden focus:ring-2 focus:ring-red-200"
+            />
+          </div>
+          <div>
+            <label htmlFor="notes" className="block text-sm font-semibold text-slate-800">
+              Clinical / Scene Notes (optional)
+            </label>
+            <input
+              id="notes"
+              type="text"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Brief non-PII note for prototype"
+              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-red-500 focus:outline-hidden focus:ring-2 focus:ring-red-200"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
+          <div className="inline-flex items-center gap-1.5 text-xs text-slate-500">
+            <ShieldAlert className="h-4 w-4 text-slate-400" />
+            Stale, expired, unknown & missing capabilities are strictly excluded.
+          </div>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-red-700 disabled:opacity-60"
+          >
+            {submitting ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Submitting & Matching...
+              </>
+            ) : (
+              <>
+                <PlusCircle className="h-4 w-4" />
+                Create Incident & Recommend Hospitals
+              </>
+            )}
+          </button>
+        </div>
+      </form>
+    </div>
+  )
+}

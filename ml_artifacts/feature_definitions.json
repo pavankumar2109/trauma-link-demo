@@ -1,0 +1,19 @@
+{
+    "categorical_features": [
+        "capability_type",
+        "previous_status"
+    ],
+    "numerical_features": [
+        "hour_of_day",
+        "day_of_week",
+        "minutes_since_update",
+        "previous_status_changes",
+        "historical_checkin_frequency"
+    ],
+    "target": "status_changed",
+    "classes": [
+        "No Change (0)",
+        "Changed (1)"
+    ],
+    "description": "These features represent hospital capability parameters used to predict the likelihood of update staleness."
+}
