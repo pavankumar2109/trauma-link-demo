@@ -610,3 +610,26 @@ def test_empty_required_capabilities_override_uses_category_defaults(test_env, d
     )
     assert res_unmapped.status_code == 200
     assert res_unmapped.json()["required_capabilities"] == ["trauma_bay"]
+
+
+def test_config_requires_non_placeholder_secret_key(monkeypatch):
+    import importlib
+    import config
+
+    for bad_value in (
+        None,
+        "",
+        "   ",
+        "replace-with-a-strong-random-32-byte-secret",
+        "trauma-link-dev-secret-change-in-production-2026",
+    ):
+        if bad_value is None:
+            monkeypatch.delenv("TRAUMA_LINK_SECRET_KEY", raising=False)
+        else:
+            monkeypatch.setenv("TRAUMA_LINK_SECRET_KEY", bad_value)
+        with pytest.raises(RuntimeError, match="TRAUMA_LINK_SECRET_KEY"):
+            importlib.reload(config)
+
+    # Restore valid test secret so subsequent tests have a valid config module
+    monkeypatch.setenv("TRAUMA_LINK_SECRET_KEY", "test-only-secret-key-for-pytest-suite-do-not-use-in-prod")
+    importlib.reload(config)

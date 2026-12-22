@@ -26,13 +26,22 @@ def _resolve_artifact(filename: str) -> Path:
 
 # Database & Security
 DATABASE_URL: str = os.getenv("TRAUMA_LINK_DATABASE_URL", f"sqlite:///{BASE_DIR / 'trauma_link.db'}")
-_DEFAULT_DEV_SECRET = "trauma-link-dev-secret-change-in-production-2026"
-SECRET_KEY: str = os.getenv("TRAUMA_LINK_SECRET_KEY", _DEFAULT_DEV_SECRET)
-if SECRET_KEY == _DEFAULT_DEV_SECRET:
-    _cfg_logger.warning(
-        "TRAUMA_LINK_SECRET_KEY is not set; using development fallback secret. "
-        "Do NOT use this default in production."
-    )
+_PLACEHOLDER_SECRETS = {
+    "replace-with-a-strong-random-32-byte-secret",
+    "trauma-link-dev-secret-change-in-production-2026",
+}
+
+
+def _load_secret_key() -> str:
+    raw = os.getenv("TRAUMA_LINK_SECRET_KEY", "").strip()
+    if not raw or raw in _PLACEHOLDER_SECRETS:
+        raise RuntimeError(
+            "TRAUMA_LINK_SECRET_KEY must be set to a strong, non-placeholder secret before starting the application."
+        )
+    return raw
+
+
+SECRET_KEY: str = _load_secret_key()
 ALGORITHM: str = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("TRAUMA_LINK_TOKEN_EXPIRE_MINUTES", "480"))
 

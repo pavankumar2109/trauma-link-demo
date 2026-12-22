@@ -45,9 +45,12 @@ trauma link/
 # 2. Install dependencies (if fresh environment)
 pip install -r requirements.txt
 
-# 3. Configure environment variables
+# 3. Configure environment variables (TRAUMA_LINK_SECRET_KEY is mandatory)
 Copy-Item .env.example .env
-# Edit .env to set a strong random TRAUMA_LINK_SECRET_KEY and frontend CORS origins
+# Edit .env and set a strong random TRAUMA_LINK_SECRET_KEY (the server refuses to start
+# if it is missing, blank, or still the placeholder value).
+# Example generator:
+#   python -c "import secrets; print(secrets.token_urlsafe(32))"
 
 # 4. Run safe idempotent migrations + seed DEMO data (preserves existing data)
 python seed.py
