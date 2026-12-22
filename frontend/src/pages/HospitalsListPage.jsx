@@ -77,19 +77,19 @@ export default function HospitalsListPage() {
               className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 shadow-xs transition hover:border-slate-300 hover:shadow-sm"
             >
               <div>
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="space-y-1">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-base font-bold text-slate-900">{h.name}</h2>
+                      <h2 className="break-words text-base font-bold leading-snug text-slate-900">{h.name}</h2>
                       <DemoBadge isDemo={h.is_demo} />
                     </div>
                     <p className="font-mono text-xs text-slate-500">{h.code}</p>
                   </div>
-                  <FreshnessBadge state={h.overall_freshness} />
+                  <FreshnessBadge state={h.overall_freshness} className="shrink-0" />
                 </div>
 
                 <div className="mt-3 space-y-1 text-xs text-slate-600">
-                  <p className="flex items-center gap-1.5">
+                  <p className="flex min-w-0 items-start gap-1.5 break-words">
                     <MapPin className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                     {h.address}, {h.city}
                     {h.state ? `, ${h.state}` : ''}
@@ -107,12 +107,12 @@ export default function HospitalsListPage() {
                   )}
                 </div>
 
-                <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+                <p className="mt-3 break-words rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
                   {h.data_source_note}
                 </p>
               </div>
 
-              <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3">
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
                 <span className="text-xs font-medium text-slate-500">
                   {h.capability_count} capability record(s)
                 </span>

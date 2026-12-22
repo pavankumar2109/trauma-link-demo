@@ -25,8 +25,9 @@ npm run preview
 ## Pages & Features
 - **Dispatcher Dashboard (`/`)**: Live hospital counts, `Current`/`Stale`/`Expired`/`Unknown` capability breakdown, backend + OSRM + ML advisory status, interactive Leaflet map, and recent incidents.
 - **New Incident (`/incidents/new`)**: Validated emergency incident form submitting to `POST /incidents` and `POST /recommend`.
-- **Recommendation Results (`/recommendations/:incidentId`)**: Ranked eligible hospitals, honest OSRM road distance vs straight-line fallback, capability freshness & timestamps, advisory-only ML predictions, exclusion reasons, and exact `108/112` refusal alert when no trustworthy match exists.
-- **Hospital Map (`/map`)**: Interactive Leaflet + OpenStreetMap view with freshness-colored markers and city filter.
+- **Recommendation Results (`/recommendations/:incidentId`)**: Ranked eligible hospitals, honest OSRM road distance vs straight-line fallback, capability freshness & timestamps, advisory-only ML predictions, exclusion reasons, and exact `108/112` refusal alert when no trustworthy match exists. Eligible locations can be opened in Google Maps for directions.
+- **Hospital Map (`/map`)**: Interactive Leaflet + OpenStreetMap view with freshness-colored markers, city/freshness filters, and a directory fallback if map tiles fail.
+- **Incident status tracking**: Dispatchers/admins can record allowed manual status transitions and review the audit timeline; this does not contact emergency services or hospitals.
 - **Hospitals (`/hospitals`) & Details (`/hospitals/:id`)**: Searchable hospital directory and full capability/specialist view from `/hospitals/{id}` and `/freshness/{id}`.
 - **Hospital Staff Check-In (`/staff`)**: JWT sign-in (`sessionStorage`), hospital-scoped capability updates via `POST /checkins`, self-reported labelling, and recent audit history.
 

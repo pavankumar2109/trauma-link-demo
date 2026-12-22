@@ -12,6 +12,7 @@ CapabilityStatus = Literal["available", "limited", "unavailable", "unknown"]
 SpecialistStatus = Literal["on_call", "available", "unavailable", "unknown"]
 UserRole = Literal["admin", "hospital_staff", "dispatcher", "viewer"]
 SeverityLevel = Literal["critical", "high", "moderate", "low"]
+IncidentStatus = Literal["open", "contacted", "en_route", "arrived", "closed", "cancelled"]
 
 
 # ---------------------------------------------------------------------------
@@ -253,6 +254,22 @@ class IncidentCreate(BaseModel):
         return v.strip().lower().replace(" ", "_")
 
 
+class IncidentStatusUpdate(BaseModel):
+    status: IncidentStatus
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+class IncidentStatusEventResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    previous_status: Optional[IncidentStatus] = None
+    new_status: IncidentStatus
+    changed_by_id: Optional[int] = None
+    note: Optional[str] = None
+    created_at: datetime
+
+
 class IncidentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -264,6 +281,8 @@ class IncidentResponse(BaseModel):
     longitude: float
     location_description: Optional[str] = None
     notes: Optional[str] = None
+    status: IncidentStatus = "open"
+    status_updated_at: datetime
     required_capabilities: List[str] = Field(default_factory=list)
     created_by_id: Optional[int] = None
     created_at: datetime

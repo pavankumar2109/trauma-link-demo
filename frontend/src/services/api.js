@@ -120,6 +120,9 @@ export const traumaApi = {
   listIncidents: () => apiClient.get('/incidents').then((r) => r.data),
   getIncident: (id) => apiClient.get(`/incidents/${id}`).then((r) => r.data),
   createIncident: (payload) => apiClient.post('/incidents', payload).then((r) => r.data),
+  updateIncidentStatus: (id, payload) =>
+    apiClient.patch(`/incidents/${id}/status`, payload).then((r) => r.data),
+  getIncidentTimeline: (id) => apiClient.get(`/incidents/${id}/timeline`).then((r) => r.data),
 
   // Recommendations
   recommend: (payload) => apiClient.post('/recommend', payload).then((r) => r.data),

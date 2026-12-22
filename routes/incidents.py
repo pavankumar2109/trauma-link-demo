@@ -3,19 +3,34 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from auth import get_optional_user, require_roles
 from config import EMERGENCY_DISCLAIMER
 from database import get_db
-from models import Incident, User
-from schemas import IncidentCreate, IncidentResponse
+from models import Incident, IncidentStatusEvent, User
+from schemas import (
+    IncidentCreate,
+    IncidentResponse,
+    IncidentStatusEventResponse,
+    IncidentStatusUpdate,
+)
 from services.matching import resolve_required_capabilities
 
 router = APIRouter(prefix="/incidents", tags=["Incidents"])
+
+_ALLOWED_STATUS_TRANSITIONS = {
+    "open": {"contacted", "cancelled"},
+    "contacted": {"en_route", "closed", "cancelled"},
+    "en_route": {"arrived", "closed", "cancelled"},
+    "arrived": {"closed"},
+    "closed": set(),
+    "cancelled": set(),
+}
 
 
 def _to_response(incident: Incident) -> IncidentResponse:
@@ -28,6 +43,8 @@ def _to_response(incident: Incident) -> IncidentResponse:
         longitude=incident.longitude,
         location_description=incident.location_description,
         notes=incident.notes,
+        status=incident.status,
+        status_updated_at=incident.status_updated_at,
         required_capabilities=resolve_required_capabilities(incident.category),
         created_by_id=incident.created_by_id,
         created_at=incident.created_at,
@@ -53,6 +70,16 @@ def create_incident(
         created_by_id=current_user.id if current_user else None,
     )
     db.add(incident)
+    db.flush()
+    db.add(
+        IncidentStatusEvent(
+            incident_id=incident.id,
+            previous_status=None,
+            new_status=incident.status,
+            changed_by_id=current_user.id if current_user else None,
+            note="Incident created.",
+        )
+    )
     db.commit()
     db.refresh(incident)
     return _to_response(incident)
@@ -82,3 +109,63 @@ def get_incident(
             detail=f"Incident with id={incident_id} not found.",
         )
     return _to_response(incident)
+
+
+@router.patch("/{incident_id}/status", response_model=IncidentResponse)
+def update_incident_status(
+    incident_id: int,
+    payload: IncidentStatusUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("dispatcher", "admin")),
+) -> IncidentResponse:
+    """Record a dispatcher-managed incident status transition; does not contact services."""
+    incident = db.query(Incident).filter(Incident.id == incident_id).first()
+    if not incident:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Incident with id={incident_id} not found.",
+        )
+    if payload.status not in _ALLOWED_STATUS_TRANSITIONS[incident.status]:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot change incident status from '{incident.status}' to '{payload.status}'.",
+        )
+
+    previous_status = incident.status
+    now = datetime.now(timezone.utc)
+    incident.status = payload.status
+    incident.status_updated_at = now
+    db.add(
+        IncidentStatusEvent(
+            incident_id=incident.id,
+            previous_status=previous_status,
+            new_status=payload.status,
+            changed_by_id=current_user.id,
+            note=payload.note,
+        )
+    )
+    db.commit()
+    db.refresh(incident)
+    return _to_response(incident)
+
+
+@router.get("/{incident_id}/timeline", response_model=List[IncidentStatusEventResponse])
+def get_incident_timeline(
+    incident_id: int,
+    db: Session = Depends(get_db),
+    _current_user: User = Depends(require_roles("dispatcher", "admin")),
+) -> List[IncidentStatusEventResponse]:
+    """Return audit events for a stored incident (dispatcher/admin only)."""
+    exists = db.query(Incident.id).filter(Incident.id == incident_id).first()
+    if not exists:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Incident with id={incident_id} not found.",
+        )
+    events = (
+        db.query(IncidentStatusEvent)
+        .filter(IncidentStatusEvent.incident_id == incident_id)
+        .order_by(IncidentStatusEvent.created_at.asc(), IncidentStatusEvent.id.asc())
+        .all()
+    )
+    return [IncidentStatusEventResponse.model_validate(event) for event in events]

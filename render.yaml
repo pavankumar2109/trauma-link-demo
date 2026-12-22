@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: trauma-link-api
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: pip install -r requirements.txt
+    startCommand: python demo_seed.py && python -c "from tn_hospitals_seed import seed_tamil_nadu_hospitals; seed_tamil_nadu_hospitals('Chennai')" && uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: TRAUMA_LINK_ENV
+        value: production
+      - key: TRAUMA_LINK_SECRET_KEY
+        generateValue: true
+      - key: TRAUMA_LINK_DATABASE_URL
+        sync: false
+      - key: TRAUMA_LINK_CORS_ORIGINS
+        sync: false
+      - key: TRAUMA_LINK_DEMO_ADMIN_PASSWORD
+        generateValue: true
+      - key: TRAUMA_LINK_DEMO_DISPATCHER_PASSWORD
+        generateValue: true
+      - key: TRAUMA_LINK_DEMO_CENTRAL_STAFF_PASSWORD
+        generateValue: true
+      - key: TRAUMA_LINK_DEMO_MARINA_STAFF_PASSWORD
+        generateValue: true
+      - key: TRAUMA_LINK_DEMO_VIEWER_PASSWORD
+        generateValue: true

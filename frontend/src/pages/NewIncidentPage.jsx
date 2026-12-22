@@ -16,8 +16,8 @@ export default function NewIncidentPage() {
   const [category, setCategory] = useState('road_traffic_accident')
   const [severity, setSeverity] = useState('critical')
   const [selectedCaps, setSelectedCaps] = useState([])
-  const [latitude, setLatitude] = useState('28.6139')
-  const [longitude, setLongitude] = useState('77.2090')
+  const [latitude, setLatitude] = useState('13.0827')
+  const [longitude, setLongitude] = useState('80.2707')
   const [locationDescription, setLocationDescription] = useState('')
   const [notes, setNotes] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -285,12 +285,12 @@ export default function NewIncidentPage() {
                 type="button"
                 onClick={() => {
                   setLocationError('')
-                  setLatitude('28.6139')
-                  setLongitude('77.2090')
+                  setLatitude('13.0827')
+                  setLongitude('80.2707')
                 }}
                 className="text-xs font-semibold text-red-600 hover:underline"
               >
-                Use Demo Origin (28.6139, 77.2090)
+                Use Chennai Demo Origin (13.0827, 80.2707)
               </button>
             </div>
           </div>

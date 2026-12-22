@@ -212,7 +212,9 @@ export default function RecommendationsPage() {
             <CheckCircle2 className="h-5 w-5 text-emerald-600" />
             Eligible Ranked Hospitals ({result.recommendations.length})
           </h2>
-          {result.recommendations.map((rec) => (
+          {result.recommendations.map((rec) => {
+            const destinationHospital = hospitals.find((hospital) => hospital.id === rec.hospital_id)
+            return (
             <div
               key={rec.hospital_id}
               className={`rounded-xl border bg-white p-5 shadow-xs ${
@@ -239,7 +241,18 @@ export default function RecommendationsPage() {
                     Code: {rec.hospital_code} • City: {rec.city}
                   </p>
                 </div>
-                <div className="flex flex-wrap gap-3 text-right">
+                <div className="flex flex-wrap items-center justify-start gap-3 sm:justify-end">
+                  {incident && destinationHospital && (
+                    <a
+                      href={`https://www.google.com/maps/dir/?api=1&origin=${incident.latitude},${incident.longitude}&destination=${destinationHospital.latitude},${destinationHospital.longitude}&travelmode=driving`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-900 hover:bg-sky-100"
+                    >
+                      <Route className="h-4 w-4" />
+                      Open directions
+                    </a>
+                  )}
                   <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
                     <div className="text-[10px] font-semibold uppercase text-slate-500">
                       Est. Travel
@@ -329,7 +342,8 @@ export default function RecommendationsPage() {
                 ))}
               </ul>
             </div>
-          ))}
+            )
+          })}
         </div>
       )}
 

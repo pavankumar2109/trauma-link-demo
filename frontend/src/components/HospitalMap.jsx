@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from 'react'
 import L from 'leaflet'
 import { getFreshnessMeta } from '../utils/format'
 
-const DEFAULT_CENTER = [28.625, 77.215]
+const DEFAULT_CENTER = [13.0827, 80.2707]
 
 function createPinIcon(label, color) {
   return L.divIcon({
@@ -158,7 +158,7 @@ export default function HospitalMap({
   }, [hospitals, incidentLocation, recommendations, onSelectHospital])
 
   return (
-    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+    <div className="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
       <div ref={containerRef} className={`w-full ${heightClass}`} />
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-600">
         <div className="flex flex-wrap items-center gap-3">

@@ -188,6 +188,8 @@ class Incident(Base):
     longitude: Mapped[float] = mapped_column(Float, nullable=False)
     location_description: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="open")
+    status_updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     created_by_id: Mapped[Optional[int]] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -198,6 +200,28 @@ class Incident(Base):
     recommendations: Mapped[List["Recommendation"]] = relationship(
         back_populates="incident", cascade="all, delete-orphan"
     )
+    status_events: Mapped[List["IncidentStatusEvent"]] = relationship(
+        back_populates="incident", cascade="all, delete-orphan"
+    )
+
+
+class IncidentStatusEvent(Base):
+    __tablename__ = "incident_status_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    incident_id: Mapped[int] = mapped_column(
+        ForeignKey("incidents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    previous_status: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    new_status: Mapped[str] = mapped_column(String(30), nullable=False)
+    changed_by_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    note: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    incident: Mapped["Incident"] = relationship(back_populates="status_events")
+    changed_by: Mapped[Optional["User"]] = relationship()
 
 
 class Recommendation(Base):

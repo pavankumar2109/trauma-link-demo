@@ -57,7 +57,7 @@ def _column_names(target_engine: Engine, table_name: str) -> Set[str]:
 
 def run_migrations(target_engine: Engine | None = None) -> list[str]:
     """
-    Apply safe, idempotent SQLite schema migrations without deleting existing data.
+    Apply safe, idempotent SQLite/PostgreSQL schema migrations without deleting existing data.
 
     Tracks applied migration IDs in `schema_migrations`.
     """
@@ -107,6 +107,59 @@ def run_migrations(target_engine: Engine | None = None) -> list[str]:
             )
             applied_now.append("002_recommendation_routing_columns")
             logger.info("Applied migration 002_recommendation_routing_columns")
+
+        if "003_incident_status_timeline" not in already_applied:
+            incident_columns = _column_names(eng, "incidents")
+            if "status" not in incident_columns:
+                conn.execute(
+                    text("ALTER TABLE incidents ADD COLUMN status VARCHAR(30) NOT NULL DEFAULT 'open'")
+                )
+            if "status_updated_at" not in incident_columns:
+                conn.execute(text("ALTER TABLE incidents ADD COLUMN status_updated_at TIMESTAMP"))
+                conn.execute(
+                    text("UPDATE incidents SET status_updated_at = created_at WHERE status_updated_at IS NULL")
+                )
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE IF NOT EXISTS incident_status_events (
+                        id INTEGER PRIMARY KEY,
+                        incident_id INTEGER NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+                        previous_status VARCHAR(30),
+                        new_status VARCHAR(30) NOT NULL,
+                        changed_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                        note VARCHAR(500),
+                        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_incident_status_events_incident_id "
+                    "ON incident_status_events (incident_id)"
+                )
+            )
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO incident_status_events
+                        (incident_id, previous_status, new_status, changed_by_id, note, created_at)
+                    SELECT i.id, NULL, i.status, NULL,
+                           'Status initialized during migration; earlier history is unavailable.',
+                           COALESCE(i.status_updated_at, i.created_at, CURRENT_TIMESTAMP)
+                    FROM incidents AS i
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM incident_status_events AS e WHERE e.incident_id = i.id
+                    )
+                    """
+                )
+            )
+            conn.execute(
+                text("INSERT INTO schema_migrations (version) VALUES ('003_incident_status_timeline')")
+            )
+            applied_now.append("003_incident_status_timeline")
+            logger.info("Applied migration 003_incident_status_timeline")
 
     return applied_now
 

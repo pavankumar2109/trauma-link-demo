@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Clock,
   HelpCircle,
+  MapPin,
   PlusCircle,
   RefreshCw,
   Route,
@@ -28,6 +29,11 @@ export default function DispatcherDashboard({ health }) {
   const [evaluation, setEvaluation] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [statusError, setStatusError] = useState('')
+  const [updatingIncidentId, setUpdatingIncidentId] = useState(null)
+  const [incidentTimelines, setIncidentTimelines] = useState({})
+  const [openTimelineId, setOpenTimelineId] = useState(null)
+  const [loadingTimelineId, setLoadingTimelineId] = useState(null)
   const navigate = useNavigate()
 
   const loadDashboard = useCallback(async () => {
@@ -49,6 +55,43 @@ export default function DispatcherDashboard({ health }) {
     }
   }, [isDispatcher])
 
+  const updateIncidentStatus = async (incident, nextStatus) => {
+    setStatusError('')
+    setUpdatingIncidentId(incident.id)
+    try {
+      const updated = await traumaApi.updateIncidentStatus(incident.id, { status: nextStatus })
+      setIncidents((current) => current.map((item) => item.id === updated.id ? updated : item))
+      setIncidentTimelines((current) => {
+        const next = { ...current }
+        delete next[incident.id]
+        return next
+      })
+    } catch (err) {
+      setStatusError(extractErrorMessage(err, 'Could not update incident status.'))
+    } finally {
+      setUpdatingIncidentId(null)
+    }
+  }
+
+  const toggleIncidentTimeline = async (incidentId) => {
+    if (openTimelineId === incidentId) {
+      setOpenTimelineId(null)
+      return
+    }
+    setOpenTimelineId(incidentId)
+    if (incidentTimelines[incidentId]) return
+    setLoadingTimelineId(incidentId)
+    setStatusError('')
+    try {
+      const events = await traumaApi.getIncidentTimeline(incidentId)
+      setIncidentTimelines((current) => ({ ...current, [incidentId]: events }))
+    } catch (err) {
+      setStatusError(extractErrorMessage(err, 'Could not load incident timeline.'))
+    } finally {
+      setLoadingTimelineId(null)
+    }
+  }
+
   useEffect(() => {
     loadDashboard()
   }, [loadDashboard])
@@ -63,6 +106,9 @@ export default function DispatcherDashboard({ health }) {
     Unknown: 0,
   }
   const mlInfo = evaluation?.ml_model_info || {}
+  const cities = [...new Set(hospitals.map((hospital) => hospital.city).filter(Boolean))]
+  const demoHospitalCount = hospitals.filter((hospital) => hospital.is_demo).length
+  const publicHospitalCount = hospitals.length - demoHospitalCount
 
   const stats = [
     {
@@ -99,12 +145,23 @@ export default function DispatcherDashboard({ health }) {
     <div className="space-y-6">
       {/* Page Header */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Dispatcher Dashboard
-          </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Real-time snapshot of registered hospitals, deterministic capability freshness, and recent incidents.
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+              Dispatcher Dashboard
+            </h1>
+            {cities.length === 1 && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-semibold text-sky-900">
+                <MapPin className="h-3.5 w-3.5" />
+                {cities[0]}
+              </span>
+            )}
+          </div>
+          <p className="mt-1 max-w-2xl text-sm text-slate-600">
+            Hospital directory, capability freshness, and incident coordination. Availability is not independently verified.
+          </p>
+          <p className="mt-2 text-xs font-medium text-slate-500">
+            {demoHospitalCount} synthetic demo · {publicHospitalCount} public location-only
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
@@ -196,8 +253,8 @@ export default function DispatcherDashboard({ health }) {
       )}
 
       {/* Map + Registered Hospitals */}
-      <div className="grid gap-6 xl:grid-cols-5">
-        <div className="xl:col-span-3">
+      <div className="grid min-w-0 gap-6 xl:grid-cols-5">
+        <div className="min-w-0 xl:col-span-3">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-base font-semibold text-slate-900">Registered Hospitals Map</h2>
             <Link to="/map" className="text-xs font-semibold text-red-600 hover:text-red-700">
@@ -211,7 +268,7 @@ export default function DispatcherDashboard({ health }) {
           />
         </div>
 
-        <div className="xl:col-span-2">
+        <div className="min-w-0 xl:col-span-2">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-base font-semibold text-slate-900">Hospitals Overview</h2>
             <Link to="/hospitals" className="text-xs font-semibold text-red-600 hover:text-red-700">
@@ -244,7 +301,7 @@ export default function DispatcherDashboard({ health }) {
                         {h.city} • {h.capability_count} capability record(s)
                       </p>
                     </div>
-                    <FreshnessBadge state={h.overall_freshness} />
+                    <FreshnessBadge state={h.overall_freshness} className="shrink-0" />
                   </div>
                 </Link>
               ))
@@ -292,6 +349,11 @@ export default function DispatcherDashboard({ health }) {
           />
         ) : (
           <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+            {statusError && (
+              <div role="alert" className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
+                {statusError}
+              </div>
+            )}
             <div className="overflow-x-auto">
               <table className="min-w-full divide-y divide-slate-200 text-sm">
                 <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-600">
@@ -299,6 +361,7 @@ export default function DispatcherDashboard({ health }) {
                     <th className="px-4 py-3">Code</th>
                     <th className="px-4 py-3">Category</th>
                     <th className="px-4 py-3">Severity</th>
+                    <th className="px-4 py-3">Status</th>
                     <th className="px-4 py-3">Coordinates</th>
                     <th className="px-4 py-3">Created</th>
                     <th className="px-4 py-3 text-right">Action</th>
@@ -306,40 +369,96 @@ export default function DispatcherDashboard({ health }) {
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {incidents.slice(0, 8).map((inc) => (
-                    <tr key={inc.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-3 font-mono text-xs font-semibold text-slate-900">
-                        {inc.incident_code}
-                      </td>
-                      <td className="px-4 py-3 text-slate-800">{humanizeLabel(inc.category)}</td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-xs font-semibold uppercase ${
-                            inc.severity === 'critical'
-                              ? 'bg-red-100 text-red-700'
-                              : inc.severity === 'high'
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-slate-100 text-slate-700'
-                          }`}
-                        >
-                          {inc.severity}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 font-mono text-xs text-slate-600">
-                        {inc.latitude.toFixed(4)}, {inc.longitude.toFixed(4)}
-                      </td>
-                      <td className="px-4 py-3 text-xs text-slate-500">
-                        {formatTimestamp(inc.created_at)}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <Link
-                          to={`/recommendations/${inc.id}`}
-                          className="inline-flex items-center gap-1 text-xs font-semibold text-red-600 hover:text-red-700"
-                        >
-                          Match Hospitals
-                          <ArrowRight className="h-3.5 w-3.5" />
-                        </Link>
-                      </td>
-                    </tr>
+                    <React.Fragment key={inc.id}>
+                      <tr className="hover:bg-slate-50">
+                        <td className="px-4 py-3 font-mono text-xs font-semibold text-slate-900">
+                          {inc.incident_code}
+                        </td>
+                        <td className="px-4 py-3 text-slate-800">{humanizeLabel(inc.category)}</td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-xs font-semibold uppercase ${
+                              inc.severity === 'critical'
+                                ? 'bg-red-100 text-red-700'
+                                : inc.severity === 'high'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {inc.severity}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3">
+                          <select
+                            aria-label={`Status for ${inc.incident_code}`}
+                            value={inc.status}
+                            disabled={updatingIncidentId === inc.id || ['closed', 'cancelled'].includes(inc.status)}
+                            onChange={(event) => updateIncidentStatus(inc, event.target.value)}
+                            className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800 disabled:bg-slate-100 disabled:text-slate-500"
+                          >
+                            <option value={inc.status}>{humanizeLabel(inc.status)}</option>
+                            {(inc.status === 'open'
+                              ? ['contacted', 'cancelled']
+                              : inc.status === 'contacted'
+                                ? ['en_route', 'closed', 'cancelled']
+                                : inc.status === 'en_route'
+                                  ? ['arrived', 'closed', 'cancelled']
+                                  : inc.status === 'arrived'
+                                    ? ['closed']
+                                    : []
+                            ).map((nextStatus) => (
+                              <option key={nextStatus} value={nextStatus}>
+                                {humanizeLabel(nextStatus)}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="px-4 py-3 font-mono text-xs text-slate-600">
+                          {inc.latitude.toFixed(4)}, {inc.longitude.toFixed(4)}
+                        </td>
+                        <td className="px-4 py-3 text-xs text-slate-500">
+                          {formatTimestamp(inc.created_at)}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="flex items-center justify-end gap-3">
+                            <button
+                              type="button"
+                              onClick={() => toggleIncidentTimeline(inc.id)}
+                              className="text-xs font-semibold text-slate-700 hover:text-slate-950"
+                            >
+                              {loadingTimelineId === inc.id ? 'Loading…' : openTimelineId === inc.id ? 'Hide timeline' : 'Timeline'}
+                            </button>
+                            <Link
+                              to={`/recommendations/${inc.id}`}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-red-600 hover:text-red-700"
+                            >
+                              Match Hospitals
+                              <ArrowRight className="h-3.5 w-3.5" />
+                            </Link>
+                          </div>
+                        </td>
+                      </tr>
+                      {openTimelineId === inc.id && (
+                        <tr className="bg-slate-50">
+                          <td colSpan={7} className="px-4 py-3">
+                            <ol className="space-y-2 border-l-2 border-slate-200 pl-4">
+                              {(incidentTimelines[inc.id] || []).map((event) => (
+                                <li key={event.id} className="text-xs text-slate-700">
+                                  <strong>{humanizeLabel(event.new_status)}</strong>
+                                  {event.previous_status && ` from ${humanizeLabel(event.previous_status)}`}
+                                  {' · '}{formatTimestamp(event.created_at)}
+                                  {event.changed_by_id && ` · User #${event.changed_by_id}`}
+                                  {event.note && <span className="block text-slate-500">{event.note}</span>}
+                                </li>
+                              ))}
+                            </ol>
+                            <p className="mt-2 text-[11px] text-slate-500">
+                              Manual status log only; it does not confirm contact with emergency services or a hospital.
+                            </p>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   ))}
                 </tbody>
               </table>

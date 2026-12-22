@@ -15,7 +15,9 @@ from sqlalchemy.orm import sessionmaker
 
 import main as app_main
 from auth import hash_password
+from config import _normalize_database_url
 from database import Base, get_db, run_migrations
+from demo_seed import _demo_password
 from models import Capability, Hospital, Recommendation, Specialist, StaffCheckIn, User
 from services.freshness import compute_freshness_state
 from services.predictor import FreshnessModelService, model_service
@@ -58,6 +60,33 @@ def test_env(tmp_path: Path):
 
     app_main.app.dependency_overrides.clear()
     engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("postgres://user:pass@db.example:5432/app", "postgresql+psycopg://user:pass@db.example:5432/app"),
+        ("postgresql://user:pass@db.example:5432/app", "postgresql+psycopg://user:pass@db.example:5432/app"),
+        ("sqlite:///./trauma_link.db", "sqlite:///./trauma_link.db"),
+    ],
+)
+def test_database_url_normalization(url: str, expected: str):
+    assert _normalize_database_url(url) == expected
+
+
+def test_hosted_demo_seed_requires_explicit_passwords(monkeypatch):
+    monkeypatch.setenv("TRAUMA_LINK_ENV", "production")
+    monkeypatch.delenv("TRAUMA_LINK_DEMO_ADMIN_PASSWORD", raising=False)
+
+    with pytest.raises(RuntimeError, match="TRAUMA_LINK_DEMO_ADMIN_PASSWORD must be set"):
+        _demo_password("TRAUMA_LINK_DEMO_ADMIN_PASSWORD", "admin123")
+
+
+def test_demo_seed_uses_configured_password(monkeypatch):
+    monkeypatch.setenv("TRAUMA_LINK_ENV", "production")
+    monkeypatch.setenv("TRAUMA_LINK_DEMO_ADMIN_PASSWORD", "private-test-password")
+
+    assert _demo_password("TRAUMA_LINK_DEMO_ADMIN_PASSWORD", "admin123") == "private-test-password"
 
 
 def _seed_test_hospitals(session_factory):
@@ -768,3 +797,136 @@ def test_unassigned_hospital_staff_rejected_on_checkins(test_env):
 
     get_res = client.get("/checkins", headers=headers)
     assert get_res.status_code == 403
+
+
+def test_dispatcher_incident_status_lifecycle_and_audit_timeline(test_env):
+    client, session_factory, _ = test_env
+    _seed_test_hospitals(session_factory)
+    db = session_factory()
+    try:
+        db.add(
+            User(
+                username="dispatcher_status",
+                email="dispatcher_status@test.local",
+                full_name="Status Dispatcher",
+                hashed_password=hash_password("disp123"),
+                role="dispatcher",
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    created = client.post(
+        "/incidents",
+        json={"category": "road_traffic_accident", "latitude": 13.0827, "longitude": 80.2707},
+    )
+    assert created.status_code == 201
+    incident_id = created.json()["id"]
+    assert created.json()["status"] == "open"
+
+    # Status audit history and changes require dispatcher/admin access.
+    assert client.get(f"/incidents/{incident_id}/timeline").status_code == 401
+    token = _get_token(client, "dispatcher_status", "disp123")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    contacted = client.patch(
+        f"/incidents/{incident_id}/status",
+        headers=headers,
+        json={"status": "contacted", "note": "Contact confirmed by dispatcher."},
+    )
+    assert contacted.status_code == 200
+    assert contacted.json()["status"] == "contacted"
+    assert contacted.json()["status_updated_at"]
+
+    en_route = client.patch(
+        f"/incidents/{incident_id}/status",
+        headers=headers,
+        json={"status": "en_route"},
+    )
+    assert en_route.status_code == 200
+
+    invalid = client.patch(
+        f"/incidents/{incident_id}/status",
+        headers=headers,
+        json={"status": "open"},
+    )
+    assert invalid.status_code == 409
+    arrived = client.patch(
+        f"/incidents/{incident_id}/status",
+        headers=headers,
+        json={"status": "arrived"},
+    )
+    assert arrived.status_code == 200
+    closed = client.patch(
+        f"/incidents/{incident_id}/status",
+        headers=headers,
+        json={"status": "closed"},
+    )
+    assert closed.status_code == 200
+    timeline = client.get(f"/incidents/{incident_id}/timeline", headers=headers)
+    assert timeline.status_code == 200
+    assert [event["new_status"] for event in timeline.json()] == [
+        "open", "contacted", "en_route", "arrived", "closed"
+    ]
+    assert timeline.json()[1]["note"] == "Contact confirmed by dispatcher."
+    assert all(event["changed_by_id"] is not None for event in timeline.json()[1:])
+
+    terminal = client.patch(
+        f"/incidents/{incident_id}/status",
+        headers=headers,
+        json={"status": "contacted"},
+    )
+    assert terminal.status_code == 409
+
+
+def test_incident_status_timeline_migration_is_idempotent(tmp_path: Path):
+    eng = create_engine(f"sqlite:///{tmp_path / 'legacy_incidents.db'}", future=True)
+    with eng.begin() as conn:
+        conn.execute(text("CREATE TABLE users (id INTEGER PRIMARY KEY)"))
+        conn.execute(
+            text(
+                """
+                CREATE TABLE incidents (
+                    id INTEGER PRIMARY KEY,
+                    created_at TIMESTAMP
+                )
+                """
+            )
+        )
+        conn.execute(text("INSERT INTO incidents (id, created_at) VALUES (1, '2026-01-01 00:00:00')"))
+        conn.execute(
+            text(
+                """
+                CREATE TABLE schema_migrations (
+                    version VARCHAR(64) PRIMARY KEY,
+                    applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO schema_migrations (version) VALUES "
+                "('001_initial_schema'), ('002_recommendation_routing_columns')"
+            )
+        )
+
+    applied = run_migrations(eng)
+    assert "003_incident_status_timeline" in applied
+    with eng.connect() as conn:
+        status, updated_at = conn.execute(
+            text("SELECT status, status_updated_at FROM incidents WHERE id=1")
+        ).one()
+        assert status == "open"
+        assert updated_at == "2026-01-01 00:00:00"
+        assert conn.execute(
+            text("SELECT name FROM sqlite_master WHERE type='table' AND name='incident_status_events'")
+        ).first()
+        timeline = conn.execute(
+            text("SELECT new_status, note FROM incident_status_events WHERE incident_id=1")
+        ).one()
+        assert timeline[0] == "open"
+        assert "earlier history is unavailable" in timeline[1]
+    assert run_migrations(eng) == []
+    eng.dispose()

@@ -25,7 +25,18 @@ def _resolve_artifact(filename: str) -> Path:
 
 
 # Database & Security
-DATABASE_URL: str = os.getenv("TRAUMA_LINK_DATABASE_URL", f"sqlite:///{BASE_DIR / 'trauma_link.db'}")
+def _normalize_database_url(url: str) -> str:
+    """Use psycopg 3 for standard PostgreSQL URLs from managed database providers."""
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://") :]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://") :]
+    return url
+
+
+DATABASE_URL: str = _normalize_database_url(
+    os.getenv("TRAUMA_LINK_DATABASE_URL", f"sqlite:///{BASE_DIR / 'trauma_link.db'}")
+)
 _PLACEHOLDER_SECRETS = {
     "replace-with-a-strong-random-32-byte-secret",
     "trauma-link-dev-secret-change-in-production-2026",
@@ -50,7 +61,8 @@ CORS_ORIGINS: List[str] = [
     origin.strip()
     for origin in os.getenv(
         "TRAUMA_LINK_CORS_ORIGINS",
-        "http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173",
+        "http://localhost:3000,http://localhost:5173,http://localhost:5174,"
+        "http://127.0.0.1:3000,http://127.0.0.1:5173,http://127.0.0.1:5174",
     ).split(",")
     if origin.strip()
 ]

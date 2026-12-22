@@ -13,7 +13,7 @@ CRITICAL SAFETY & HONESTY INVARIANT:
 
 from __future__ import annotations
 
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from database import SessionLocal, init_db
 from models import Capability, Hospital
@@ -155,8 +155,8 @@ TN_PUBLIC_HOSPITALS: List[Dict] = [
 TRACKED_CAPABILITIES = ["trauma_bay", "ct_scan", "icu", "blood_bank", "operating_theater"]
 
 
-def seed_tamil_nadu_hospitals() -> Dict[str, int]:
-    """Idempotently seed real Tamil Nadu public hospital locations with Unknown live status."""
+def seed_tamil_nadu_hospitals(city_filter: Optional[str] = None) -> Dict[str, int]:
+    """Seed public facility locations with Unknown live status, optionally limited to a city."""
     init_db()
     db = SessionLocal()
     created_hospitals = 0
@@ -164,6 +164,8 @@ def seed_tamil_nadu_hospitals() -> Dict[str, int]:
 
     try:
         for h_data in TN_PUBLIC_HOSPITALS:
+            if city_filter and h_data["city"].casefold() != city_filter.strip().casefold():
+                continue
             existing = db.query(Hospital).filter(Hospital.code == h_data["code"]).first()
             if existing:
                 continue
