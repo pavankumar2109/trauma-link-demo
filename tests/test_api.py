@@ -692,3 +692,37 @@ def test_incidents_get_rbac_and_anonymous_create_recommend(test_env, disable_osr
     admin_tok = _get_token(client, "admin1", "adminpass")
     assert client.get("/incidents", headers={"Authorization": f"Bearer {admin_tok}"}).status_code == 200
     assert client.get(f"/incidents/{inc_id}", headers={"Authorization": f"Bearer {admin_tok}"}).status_code == 200
+
+
+def test_unassigned_hospital_staff_rejected_on_checkins(test_env):
+    client, session_factory, _ = test_env
+    h1_id, _, _, _ = _seed_test_hospitals(session_factory)
+
+    db = session_factory()
+    try:
+        db.add(
+            User(
+                username="orphan_staff",
+                email="orphan@test.local",
+                full_name="Orphan Staff",
+                hashed_password=hash_password("pass123"),
+                role="hospital_staff",
+                hospital_id=None,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    orphan_tok = _get_token(client, "orphan_staff", "pass123")
+    headers = {"Authorization": f"Bearer {orphan_tok}"}
+
+    post_res = client.post(
+        "/checkins",
+        headers=headers,
+        json={"hospital_id": h1_id, "capability_type": "trauma_bay", "reported_status": "available"},
+    )
+    assert post_res.status_code == 403
+
+    get_res = client.get("/checkins", headers=headers)
+    assert get_res.status_code == 403

@@ -59,19 +59,24 @@ def submit_staff_checkin(
             detail=f"Hospital with id={payload.hospital_id} not found.",
         )
 
-    # Enforce hospital-level authorization for hospital_staff assigned to a specific hospital
-    if (
-        current_user.role == "hospital_staff"
-        and current_user.hospital_id is not None
-        and current_user.hospital_id != payload.hospital_id
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=(
-                f"Staff user '{current_user.username}' is only authorized to update "
-                f"hospital_id={current_user.hospital_id}, not hospital_id={payload.hospital_id}."
-            ),
-        )
+    # Enforce hospital-level authorization for hospital_staff
+    if current_user.role == "hospital_staff":
+        if current_user.hospital_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    f"Staff user '{current_user.username}' is not assigned to any hospital "
+                    "and cannot submit check-ins."
+                ),
+            )
+        if current_user.hospital_id != payload.hospital_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    f"Staff user '{current_user.username}' is only authorized to update "
+                    f"hospital_id={current_user.hospital_id}, not hospital_id={payload.hospital_id}."
+                ),
+            )
 
     now = datetime.now(timezone.utc)
     cap_type = payload.capability_type.strip().lower()
@@ -191,7 +196,15 @@ def list_checkins(
     """List recent staff check-in audit records (authenticated staff/dispatcher/admin)."""
     now = datetime.now(timezone.utc)
     query = db.query(StaffCheckIn)
-    if current_user.role == "hospital_staff" and current_user.hospital_id is not None:
+    if current_user.role == "hospital_staff":
+        if current_user.hospital_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    f"Staff user '{current_user.username}' is not assigned to any hospital "
+                    "and cannot view check-ins."
+                ),
+            )
         query = query.filter(StaffCheckIn.hospital_id == current_user.hospital_id)
     elif hospital_id is not None:
         query = query.filter(StaffCheckIn.hospital_id == hospital_id)
