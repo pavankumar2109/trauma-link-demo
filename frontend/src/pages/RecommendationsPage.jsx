@@ -12,6 +12,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { extractErrorMessage, traumaApi } from '../services/api'
+import { useAuth } from '../context/AuthContext'
 import { formatAgeMinutes, formatTimestamp, humanizeLabel } from '../utils/format'
 import {
   DemoBadge,
@@ -25,6 +26,7 @@ import { ErrorAlert, LoadingState } from '../components/States'
 
 export default function RecommendationsPage() {
   const { incidentId } = useParams()
+  const { isDispatcher } = useAuth()
   const [searchParams] = useSearchParams()
   const location = useLocation()
   const navigate = useNavigate()
@@ -47,25 +49,27 @@ export default function RecommendationsPage() {
     setLoading(true)
     setError('')
     try {
-      const [hList, incData] = await Promise.all([
+      const [hList, recData, incData] = await Promise.all([
         traumaApi.listHospitals(),
-        traumaApi.getIncident(incidentId),
+        traumaApi.recommend({
+          incident_id: Number(incidentId),
+          ...(capsOverride && capsOverride.length > 0
+            ? { required_capabilities_override: capsOverride }
+            : {}),
+        }),
+        isDispatcher
+          ? traumaApi.getIncident(incidentId).catch(() => null)
+          : Promise.resolve(location.state?.incident || null),
       ])
       setHospitals(hList)
-      setIncident(incData)
-      const recData = await traumaApi.recommend({
-        incident_id: Number(incidentId),
-        ...(capsOverride && capsOverride.length > 0
-          ? { required_capabilities_override: capsOverride }
-          : {}),
-      })
       setResult(recData)
+      if (incData) setIncident(incData)
     } catch (err) {
       setError(extractErrorMessage(err, 'Failed to fetch hospital recommendations.'))
     } finally {
       setLoading(false)
     }
-  }, [incidentId, capsOverrideParam])
+  }, [incidentId, capsOverrideParam, isDispatcher])
 
   useEffect(() => {
     if (!result || !hospitals.length) {

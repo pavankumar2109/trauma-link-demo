@@ -633,3 +633,62 @@ def test_config_requires_non_placeholder_secret_key(monkeypatch):
     # Restore valid test secret so subsequent tests have a valid config module
     monkeypatch.setenv("TRAUMA_LINK_SECRET_KEY", "test-only-secret-key-for-pytest-suite-do-not-use-in-prod")
     importlib.reload(config)
+
+
+def test_incidents_get_rbac_and_anonymous_create_recommend(test_env, disable_osrm):
+    client, session_factory, _ = test_env
+    h1_id, h2_id, _, _ = _seed_test_hospitals(session_factory)
+
+    # Create a dispatcher user for this test
+    db = session_factory()
+    try:
+        db.add(
+            User(
+                username="dispatcher1",
+                email="dispatcher1@test.local",
+                full_name="Dispatcher One",
+                hashed_password=hash_password("disp123"),
+                role="dispatcher",
+                hospital_id=None,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    # Anonymous user can still create an incident and get recommendations
+    create_res = client.post(
+        "/incidents",
+        json={"category": "road_traffic_accident", "severity": "critical", "latitude": 28.6139, "longitude": 77.2090},
+    )
+    assert create_res.status_code == 201
+    inc_id = create_res.json()["id"]
+
+    rec_res = client.post("/recommend", json={"incident_id": inc_id})
+    assert rec_res.status_code == 200
+    assert rec_res.json()["match_found"] is True
+    assert [r["hospital_id"] for r in rec_res.json()["recommendations"]] == [h1_id, h2_id]
+
+    # Unauthenticated GET -> 401
+    assert client.get("/incidents").status_code == 401
+    assert client.get(f"/incidents/{inc_id}").status_code == 401
+
+    # Viewer -> 403
+    viewer_tok = _get_token(client, "viewer1", "pass123")
+    assert client.get("/incidents", headers={"Authorization": f"Bearer {viewer_tok}"}).status_code == 403
+    assert client.get(f"/incidents/{inc_id}", headers={"Authorization": f"Bearer {viewer_tok}"}).status_code == 403
+
+    # Hospital staff -> 403
+    staff_tok = _get_token(client, "staff1", "pass123")
+    assert client.get("/incidents", headers={"Authorization": f"Bearer {staff_tok}"}).status_code == 403
+    assert client.get(f"/incidents/{inc_id}", headers={"Authorization": f"Bearer {staff_tok}"}).status_code == 403
+
+    # Dispatcher -> 200
+    disp_tok = _get_token(client, "dispatcher1", "disp123")
+    assert client.get("/incidents", headers={"Authorization": f"Bearer {disp_tok}"}).status_code == 200
+    assert client.get(f"/incidents/{inc_id}", headers={"Authorization": f"Bearer {disp_tok}"}).status_code == 200
+
+    # Admin -> 200
+    admin_tok = _get_token(client, "admin1", "adminpass")
+    assert client.get("/incidents", headers={"Authorization": f"Bearer {admin_tok}"}).status_code == 200
+    assert client.get(f"/incidents/{inc_id}", headers={"Authorization": f"Bearer {admin_tok}"}).status_code == 200

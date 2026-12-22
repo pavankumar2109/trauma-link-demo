@@ -15,12 +15,14 @@ import {
   XCircle,
 } from 'lucide-react'
 import { extractErrorMessage, traumaApi } from '../services/api'
+import { useAuth } from '../context/AuthContext'
 import { formatTimestamp, humanizeLabel } from '../utils/format'
 import { DemoBadge, FreshnessBadge } from '../components/Badges'
 import HospitalMap from '../components/HospitalMap'
 import { EmptyState, ErrorAlert, LoadingState } from '../components/States'
 
 export default function DispatcherDashboard({ health }) {
+  const { isDispatcher } = useAuth()
   const [hospitals, setHospitals] = useState([])
   const [incidents, setIncidents] = useState([])
   const [evaluation, setEvaluation] = useState(null)
@@ -32,20 +34,20 @@ export default function DispatcherDashboard({ health }) {
     setLoading(true)
     setError('')
     try {
-      const [hList, iList, evalData] = await Promise.all([
+      const [hList, evalData, iList] = await Promise.all([
         traumaApi.listHospitals(),
-        traumaApi.listIncidents(),
         traumaApi.getEvaluation(),
+        isDispatcher ? traumaApi.listIncidents() : Promise.resolve([]),
       ])
       setHospitals(hList)
-      setIncidents(iList)
       setEvaluation(evalData)
+      setIncidents(iList)
     } catch (err) {
       setError(extractErrorMessage(err, 'Failed to load dispatcher overview.'))
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [isDispatcher])
 
   useEffect(() => {
     loadDashboard()
@@ -259,7 +261,21 @@ export default function DispatcherDashboard({ health }) {
             Create incident →
           </Link>
         </div>
-        {incidents.length === 0 ? (
+        {!isDispatcher ? (
+          <EmptyState
+            icon={PlusCircle}
+            title="Dispatcher or admin sign-in required"
+            description="Sign in with a dispatcher or admin account to view logged incidents. Anyone can still create a new emergency incident and get recommendations."
+            action={
+              <Link
+                to="/staff"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0b1220] px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+              >
+                Sign In
+              </Link>
+            }
+          />
+        ) : incidents.length === 0 ? (
           <EmptyState
             icon={PlusCircle}
             title="No incidents logged yet"

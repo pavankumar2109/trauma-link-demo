@@ -8,7 +8,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from auth import get_optional_user
+from auth import get_optional_user, require_roles
 from config import EMERGENCY_DISCLAIMER
 from database import get_db
 from models import Incident, User
@@ -59,15 +59,22 @@ def create_incident(
 
 
 @router.get("", response_model=List[IncidentResponse])
-def list_incidents(db: Session = Depends(get_db)) -> List[IncidentResponse]:
-    """List recorded incidents ordered newest first."""
+def list_incidents(
+    db: Session = Depends(get_db),
+    _current_user: User = Depends(require_roles("dispatcher", "admin")),
+) -> List[IncidentResponse]:
+    """List recorded incidents ordered newest first (dispatcher/admin only)."""
     incidents = db.query(Incident).order_by(Incident.created_at.desc()).limit(100).all()
     return [_to_response(i) for i in incidents]
 
 
 @router.get("/{incident_id}", response_model=IncidentResponse)
-def get_incident(incident_id: int, db: Session = Depends(get_db)) -> IncidentResponse:
-    """Retrieve a single incident by ID."""
+def get_incident(
+    incident_id: int,
+    db: Session = Depends(get_db),
+    _current_user: User = Depends(require_roles("dispatcher", "admin")),
+) -> IncidentResponse:
+    """Retrieve a single incident by ID (dispatcher/admin only)."""
     incident = db.query(Incident).filter(Incident.id == incident_id).first()
     if not incident:
         raise HTTPException(
