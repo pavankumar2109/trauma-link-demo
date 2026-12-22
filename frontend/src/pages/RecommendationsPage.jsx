@@ -169,9 +169,21 @@ export default function RecommendationsPage() {
                 through 108/112.
               </h2>
               <p className="text-sm text-red-900">{result.message}</p>
-              <div className="inline-flex items-center gap-2 rounded-lg bg-red-700 px-4 py-2 text-sm font-bold text-white">
-                <PhoneCall className="h-4 w-4" />
-                Call 108 / 112 Immediately
+              <div className="flex flex-wrap items-center gap-2">
+                <a
+                  href="tel:108"
+                  className="inline-flex items-center gap-2 rounded-lg bg-red-700 px-4 py-2 text-sm font-bold text-white hover:bg-red-800"
+                >
+                  <PhoneCall className="h-4 w-4" />
+                  Call 108
+                </a>
+                <a
+                  href="tel:112"
+                  className="inline-flex items-center gap-2 rounded-lg bg-red-700 px-4 py-2 text-sm font-bold text-white hover:bg-red-800"
+                >
+                  <PhoneCall className="h-4 w-4" />
+                  Call 112
+                </a>
               </div>
             </div>
           </div>

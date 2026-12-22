@@ -97,7 +97,12 @@ export default function HospitalsListPage() {
                   {h.phone && (
                     <p className="flex items-center gap-1.5">
                       <Phone className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                      {h.phone}
+                      <a
+                        href={`tel:${h.phone.replace(/\s+/g, '')}`}
+                        className="font-medium text-red-700 underline hover:text-red-800"
+                      >
+                        {h.phone}
+                      </a>
                     </p>
                   )}
                 </div>

@@ -42,8 +42,14 @@ export default function Layout({ health, backendOnline }) {
         <span className="inline-flex flex-wrap items-center justify-center gap-1.5">
           <PhoneCall className="h-3.5 w-3.5 shrink-0" />
           <strong>PROTOTYPE ONLY:</strong> Never delay emergency calls or replace{' '}
-          <strong className="underline">108 / 112</strong> dispatchers or clinical judgment.
-          Seeded records are <strong>DEMO DATA</strong>.
+          <a href="tel:108" className="font-bold underline hover:text-red-100">
+            108
+          </a>{' '}
+          /{' '}
+          <a href="tel:112" className="font-bold underline hover:text-red-100">
+            112
+          </a>{' '}
+          dispatchers or clinical judgment. Seeded records are <strong>DEMO DATA</strong>.
         </span>
       </div>
 
@@ -232,7 +238,15 @@ export default function Layout({ health, backendOnline }) {
           {!backendOnline && (
             <div className="border-b border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-800 sm:px-6">
               Backend connection unavailable. Confirm FastAPI is running on the configured API URL.
-              Live hospital availability cannot be confirmed — call <strong>108 / 112</strong>.
+              Live hospital availability cannot be confirmed — call{' '}
+              <a href="tel:108" className="font-bold underline">
+                108
+              </a>{' '}
+              /{' '}
+              <a href="tel:112" className="font-bold underline">
+                112
+              </a>
+              .
             </div>
           )}
 

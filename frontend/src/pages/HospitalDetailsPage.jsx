@@ -83,7 +83,12 @@ export default function HospitalDetailsPage() {
             {hospital.phone && (
               <span className="inline-flex items-center gap-1">
                 <Phone className="h-3.5 w-3.5 text-slate-400" />
-                {hospital.phone}
+                <a
+                  href={`tel:${hospital.phone.replace(/\s+/g, '')}`}
+                  className="font-medium text-red-700 underline hover:text-red-800"
+                >
+                  {hospital.phone}
+                </a>
               </span>
             )}
           </div>
