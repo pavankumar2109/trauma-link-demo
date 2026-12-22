@@ -15,7 +15,7 @@ services:
       - key: TRAUMA_LINK_SECRET_KEY
         generateValue: true
       - key: TRAUMA_LINK_DATABASE_URL
-        value: sqlite:///./trauma_link.db
+        sync: false
       - key: TRAUMA_LINK_CORS_ORIGINS
         sync: false
       - key: TRAUMA_LINK_DEMO_ADMIN_PASSWORD
