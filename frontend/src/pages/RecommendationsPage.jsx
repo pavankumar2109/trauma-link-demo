@@ -49,21 +49,44 @@ export default function RecommendationsPage() {
     setLoading(true)
     setError('')
     try {
-      const [hList, recData, incData] = await Promise.all([
-        traumaApi.listHospitals(),
-        traumaApi.recommend({
-          incident_id: Number(incidentId),
-          ...(capsOverride && capsOverride.length > 0
-            ? { required_capabilities_override: capsOverride }
-            : {}),
-        }),
-        isDispatcher
-          ? traumaApi.getIncident(incidentId).catch(() => null)
-          : Promise.resolve(location.state?.incident || null),
-      ])
-      setHospitals(hList)
-      setResult(recData)
-      if (incData) setIncident(incData)
+      const hPromise = traumaApi.listHospitals()
+      if (isDispatcher) {
+        const [hList, recData, incData] = await Promise.all([
+          hPromise,
+          traumaApi.recommend({
+            incident_id: Number(incidentId),
+            ...(capsOverride && capsOverride.length > 0
+              ? { required_capabilities_override: capsOverride }
+              : {}),
+          }),
+          traumaApi.getIncident(incidentId).catch(() => null),
+        ])
+        setHospitals(hList)
+        setResult(recData)
+        if (incData) setIncident(incData)
+      } else {
+        const cachedIncident = location.state?.incident || incident
+        if (!cachedIncident) {
+          setError(
+            'Sign in as a dispatcher or admin to reload stored incident recommendations, or create a new incident.'
+          )
+          return
+        }
+        const [hList, recData] = await Promise.all([
+          hPromise,
+          traumaApi.recommend({
+            latitude: cachedIncident.latitude,
+            longitude: cachedIncident.longitude,
+            category: cachedIncident.category,
+            ...(capsOverride && capsOverride.length > 0
+              ? { required_capabilities_override: capsOverride }
+              : {}),
+          }),
+        ])
+        setHospitals(hList)
+        setResult(recData)
+        setIncident(cachedIncident)
+      }
     } catch (err) {
       setError(extractErrorMessage(err, 'Failed to fetch hospital recommendations.'))
     } finally {

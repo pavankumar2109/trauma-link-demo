@@ -470,7 +470,15 @@ def test_incident_recommendation_ranking_refusal_and_boundaries(test_env, disabl
     assert inc_res.status_code == 201
     inc_id = inc_res.json()["id"]
 
-    rec_res = client.post("/recommend", json={"incident_id": inc_id})
+    # Anonymous caller sends explicit coordinates/category (cannot rely on incident_id)
+    rec_res = client.post(
+        "/recommend",
+        json={
+            "latitude": 28.6139,
+            "longitude": 77.2090,
+            "category": "road_traffic_accident",
+        },
+    )
     assert rec_res.status_code == 200
     rec = rec_res.json()
     assert rec["match_found"] is True
@@ -656,7 +664,7 @@ def test_incidents_get_rbac_and_anonymous_create_recommend(test_env, disable_osr
     finally:
         db.close()
 
-    # Anonymous user can still create an incident and get recommendations
+    # Anonymous user can still create an incident and get recommendations with explicit coords
     create_res = client.post(
         "/incidents",
         json={"category": "road_traffic_accident", "severity": "critical", "latitude": 28.6139, "longitude": 77.2090},
@@ -664,29 +672,63 @@ def test_incidents_get_rbac_and_anonymous_create_recommend(test_env, disable_osr
     assert create_res.status_code == 201
     inc_id = create_res.json()["id"]
 
-    rec_res = client.post("/recommend", json={"incident_id": inc_id})
+    rec_res = client.post(
+        "/recommend",
+        json={"latitude": 28.6139, "longitude": 77.2090, "category": "road_traffic_accident"},
+    )
     assert rec_res.status_code == 200
     assert rec_res.json()["match_found"] is True
     assert [r["hospital_id"] for r in rec_res.json()["recommendations"]] == [h1_id, h2_id]
+
+    # Anonymous caller relying on incident_id only -> 401
+    assert client.post("/recommend", json={"incident_id": inc_id}).status_code == 401
+
+    # Anonymous caller passing incident_id + explicit coords -> 200, MUST NOT persist against incident
+    anon_with_id = client.post(
+        "/recommend",
+        json={
+            "incident_id": inc_id,
+            "latitude": 28.6139,
+            "longitude": 77.2090,
+            "category": "road_traffic_accident",
+        },
+    )
+    assert anon_with_id.status_code == 200
+    assert anon_with_id.json()["incident_id"] is None
+    db = session_factory()
+    try:
+        assert db.query(Recommendation).filter(Recommendation.incident_id == inc_id).count() == 0
+    finally:
+        db.close()
 
     # Unauthenticated GET -> 401
     assert client.get("/incidents").status_code == 401
     assert client.get(f"/incidents/{inc_id}").status_code == 401
 
-    # Viewer -> 403
+    # Viewer -> 403 on GET /incidents and on POST /recommend with incident_id only
     viewer_tok = _get_token(client, "viewer1", "pass123")
     assert client.get("/incidents", headers={"Authorization": f"Bearer {viewer_tok}"}).status_code == 403
     assert client.get(f"/incidents/{inc_id}", headers={"Authorization": f"Bearer {viewer_tok}"}).status_code == 403
+    assert client.post("/recommend", headers={"Authorization": f"Bearer {viewer_tok}"}, json={"incident_id": inc_id}).status_code == 403
 
-    # Hospital staff -> 403
+    # Hospital staff -> 403 on GET /incidents and on POST /recommend with incident_id only
     staff_tok = _get_token(client, "staff1", "pass123")
     assert client.get("/incidents", headers={"Authorization": f"Bearer {staff_tok}"}).status_code == 403
     assert client.get(f"/incidents/{inc_id}", headers={"Authorization": f"Bearer {staff_tok}"}).status_code == 403
+    assert client.post("/recommend", headers={"Authorization": f"Bearer {staff_tok}"}, json={"incident_id": inc_id}).status_code == 403
 
-    # Dispatcher -> 200
+    # Dispatcher -> 200 on GET /incidents and POST /recommend with incident_id (persists)
     disp_tok = _get_token(client, "dispatcher1", "disp123")
     assert client.get("/incidents", headers={"Authorization": f"Bearer {disp_tok}"}).status_code == 200
     assert client.get(f"/incidents/{inc_id}", headers={"Authorization": f"Bearer {disp_tok}"}).status_code == 200
+    disp_rec = client.post("/recommend", headers={"Authorization": f"Bearer {disp_tok}"}, json={"incident_id": inc_id})
+    assert disp_rec.status_code == 200
+    assert disp_rec.json()["incident_id"] == inc_id
+    db = session_factory()
+    try:
+        assert db.query(Recommendation).filter(Recommendation.incident_id == inc_id).count() == 2
+    finally:
+        db.close()
 
     # Admin -> 200
     admin_tok = _get_token(client, "admin1", "adminpass")

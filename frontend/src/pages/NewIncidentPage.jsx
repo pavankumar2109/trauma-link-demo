@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Loader2, MapPin, PhoneCall, PlusCircle, ShieldAlert } from 'lucide-react'
 import { extractErrorMessage, traumaApi } from '../services/api'
+import { useAuth } from '../context/AuthContext'
 import { humanizeLabel } from '../utils/format'
 import { ErrorAlert } from '../components/States'
 
@@ -9,6 +10,7 @@ const SEVERITIES = ['critical', 'high', 'moderate', 'low']
 
 export default function NewIncidentPage() {
   const navigate = useNavigate()
+  const { isDispatcher } = useAuth()
   const [mappings, setMappings] = useState({})
   const [allCapabilities, setAllCapabilities] = useState([])
   const [category, setCategory] = useState('road_traffic_accident')
@@ -92,7 +94,10 @@ export default function NewIncidentPage() {
       })
 
       const recResult = await traumaApi.recommend({
-        incident_id: incident.id,
+        ...(isDispatcher ? { incident_id: incident.id } : {}),
+        latitude: Number(latitude),
+        longitude: Number(longitude),
+        category,
         required_capabilities_override: selectedCaps,
       })
 
