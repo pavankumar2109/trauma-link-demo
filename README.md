@@ -87,17 +87,30 @@ Interactive OpenAPI docs: `http://127.0.0.1:8000/docs`
 | `POST` | `/checkins` | `hospital_staff` / `admin` | Records updater, source, timestamp, rolling 24h frequency; staff cannot spoof `verified_audit` |
 | `GET` | `/checkins` | `hospital_staff` / `dispatcher` / `admin` | Audit history (staff scoped to their assigned hospital) |
 | `POST` | `/incidents` | Optional auth | Create trauma incident & resolve required capabilities |
-| `GET` | `/incidents`, `/{id}` | Public | Retrieve incidents |
+| `GET` | `/incidents`, `/{id}` | `dispatcher` / `admin` | Retrieve incidents |
 | `POST` | `/recommend` | Public | OSRM-backed ranking of eligible hospitals or safe refusal with `108/112` guidance |
 
 ### Capability-to-ML Feature Mapping Policy
 - **Directly mapped:** `ct_scan` → `CT_Scanner`, `icu`/`icu_bed` → `ICU_Bed`, `trauma_bay`/`emergency_dept` → `Emergency_Dept`, `blood_bank` → `Blood_Bank`, `neurosurgery` → `Neurosurgeon`, `orthopedics` → `Orthopaedic_Specialist`.
 - **Explicitly unsupported (no silent aliasing):** `operating_theater`, `cath_lab`, `burn_unit`, `emergency_ventilator`, and unknown custom types return `ml_mapping_status: "unsupported"` with `fallback_mode: true` and `predicted_probability: null`. Deterministic freshness rules remain authoritative.
 
-### Demo Accounts (from `seed.py`)
+### Demo Accounts
+
+The following accounts are created by [`seed.py`](seed.py) for the original MetroDemo dataset:
+
 | Username | Password | Role | Hospital |
 |---|---|---|---|
 | `admin_demo` | `admin123` | `admin` | All |
 | `staff_alpha` | `staff123` | `hospital_staff` | `[DEMO] Apex Trauma Center` |
 | `staff_beta` | `staff123` | `hospital_staff` | `[DEMO] City General Hospital` |
 | `dispatcher_demo` | `dispatch123` | `dispatcher` | Read/Dispatch |
+
+Running [`demo_seed.py`](demo_seed.py) instead creates the separate NCR/Synthetic Demo account set:
+
+| Username | Password | Role | Hospital |
+|---|---|---|---|
+| `demo_admin` | `admin123` | `admin` | All |
+| `demo_dispatcher` | `dispatch123` | `dispatcher` | Read/Dispatch |
+| `demo_staff_indraprastha` | `staff123` | `hospital_staff` | `[SYNTHETIC DEMO] Indraprastha Trauma Care` |
+| `demo_staff_yamuna` | `staff123` | `hospital_staff` | `[SYNTHETIC DEMO] Yamuna Central Medical` |
+| `demo_viewer` | `viewer123` | `viewer` | None |
