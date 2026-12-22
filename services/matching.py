@@ -39,7 +39,9 @@ def resolve_required_capabilities(
 ) -> List[str]:
     """Resolve required capabilities for an incident category via configurable prototype mappings."""
     if override:
-        return [c.strip().lower() for c in override if c and c.strip()]
+        cleaned = [c.strip().lower() for c in override if c and c.strip()]
+        if cleaned:
+            return cleaned
     key = category.strip().lower().replace(" ", "_")
     if key in INCIDENT_CAPABILITY_MAPPINGS:
         return list(INCIDENT_CAPABILITY_MAPPINGS[key])
@@ -81,6 +83,8 @@ def recommend_hospitals(
     now = datetime.now(timezone.utc)
     normalized_category = category.strip().lower().replace(" ", "_")
     required_caps = resolve_required_capabilities(normalized_category, required_capabilities_override)
+    if not required_caps:
+        raise ValueError("Cannot run hospital matching with zero required capabilities.")
 
     hospitals = db.query(Hospital).options(joinedload(Hospital.capabilities)).all()
 

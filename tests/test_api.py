@@ -574,3 +574,39 @@ def test_safe_idempotent_migration_preserves_data(tmp_path: Path):
         assert row[2] is None
         assert row[3] is None
     eng.dispose()
+
+
+def test_empty_required_capabilities_override_uses_category_defaults(test_env, disable_osrm):
+    client, session_factory, _ = test_env
+    h1_id, h2_id, h3_id, h4_id = _seed_test_hospitals(session_factory)
+
+    # Blank / whitespace-only overrides must NOT produce an empty requirement list
+    for override in ([""], ["   "], ["", "  "]):
+        res = client.post(
+            "/recommend",
+            json={
+                "latitude": 28.6139,
+                "longitude": 77.2090,
+                "category": "road_traffic_accident",
+                "required_capabilities_override": override,
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["required_capabilities"] == ["trauma_bay", "ct_scan", "blood_bank"]
+        assert body["match_found"] is True
+        assert [r["hospital_id"] for r in body["recommendations"]] == [h1_id, h2_id]
+        assert {e["hospital_id"] for e in body["excluded_hospitals"]} == {h3_id, h4_id}
+
+    # Unmapped category with blank override falls back to conservative default ["trauma_bay"]
+    res_unmapped = client.post(
+        "/recommend",
+        json={
+            "latitude": 28.6139,
+            "longitude": 77.2090,
+            "category": "unknown_category",
+            "required_capabilities_override": [""],
+        },
+    )
+    assert res_unmapped.status_code == 200
+    assert res_unmapped.json()["required_capabilities"] == ["trauma_bay"]
