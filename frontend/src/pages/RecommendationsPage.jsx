@@ -32,14 +32,30 @@ export default function RecommendationsPage() {
   const navigate = useNavigate()
 
   const capsOverrideParam = searchParams.get('caps')
+  const maxDistParam = searchParams.get('maxDist')
+  const maxResultsParam = searchParams.get('maxResults')
   const capsOverride = capsOverrideParam
     ? capsOverrideParam
         .split(',')
         .map((c) => c.trim())
         .filter(Boolean)
     : undefined
+  const rangeAndCountParams = {
+    ...(maxDistParam && Number(maxDistParam) > 0 ? { max_distance_km: Number(maxDistParam) } : {}),
+    ...(maxResultsParam && Number(maxResultsParam) > 0 ? { max_results: Number(maxResultsParam) } : {}),
+  }
 
-  const [incident, setIncident] = useState(location.state?.incident || null)
+  const getCachedIncident = () => {
+    if (location.state?.incident) return location.state.incident
+    try {
+      const raw = sessionStorage.getItem(`trauma_link_incident_${incidentId}`)
+      return raw ? JSON.parse(raw) : null
+    } catch {
+      return null
+    }
+  }
+
+  const [incident, setIncident] = useState(() => getCachedIncident())
   const [result, setResult] = useState(location.state?.recommendation || null)
   const [hospitals, setHospitals] = useState([])
   const [loading, setLoading] = useState(!location.state?.recommendation)
@@ -58,6 +74,7 @@ export default function RecommendationsPage() {
             ...(capsOverride && capsOverride.length > 0
               ? { required_capabilities_override: capsOverride }
               : {}),
+            ...rangeAndCountParams,
           }),
           traumaApi.getIncident(incidentId).catch(() => null),
         ])
@@ -65,7 +82,7 @@ export default function RecommendationsPage() {
         setResult(recData)
         if (incData) setIncident(incData)
       } else {
-        const cachedIncident = location.state?.incident || incident
+        const cachedIncident = getCachedIncident()
         if (!cachedIncident) {
           setError(
             'Sign in as a dispatcher or admin to reload stored incident recommendations, or create a new incident.'
@@ -81,6 +98,7 @@ export default function RecommendationsPage() {
             ...(capsOverride && capsOverride.length > 0
               ? { required_capabilities_override: capsOverride }
               : {}),
+            ...rangeAndCountParams,
           }),
         ])
         setHospitals(hList)
@@ -92,7 +110,7 @@ export default function RecommendationsPage() {
     } finally {
       setLoading(false)
     }
-  }, [incidentId, capsOverrideParam, isDispatcher])
+  }, [incidentId, capsOverrideParam, maxDistParam, maxResultsParam, isDispatcher])
 
   useEffect(() => {
     if (!result || !hospitals.length) {

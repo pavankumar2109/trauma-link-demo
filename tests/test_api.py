@@ -930,3 +930,211 @@ def test_incident_status_timeline_migration_is_idempotent(tmp_path: Path):
         assert "earlier history is unavailable" in timeline[1]
     assert run_migrations(eng) == []
     eng.dispose()
+
+
+def test_list_hospitals_pagination(test_env):
+    client, session_factory, _ = test_env
+    _seed_test_hospitals(session_factory)
+
+    all_resp = client.get("/hospitals")
+    assert all_resp.status_code == 200
+    all_hospitals = all_resp.json()
+    assert len(all_hospitals) >= 3
+
+    page1 = client.get("/hospitals?limit=2&offset=0").json()
+    page2 = client.get("/hospitals?limit=2&offset=2").json()
+    assert len(page1) == 2
+    assert [h["id"] for h in page1] == [h["id"] for h in all_hospitals[:2]]
+    assert [h["id"] for h in page2] == [h["id"] for h in all_hospitals[2:4]]
+
+
+def test_compute_routes_batch_preserves_order(monkeypatch):
+    import services.routing as routing_mod
+
+    monkeypatch.setattr(routing_mod, "OSRM_ENABLED", True)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        # Return distinct distances based on destination longitude in URL
+        coords_part = request.url.path.split("/")[-1]
+        dest_lon = float(coords_part.split(";")[1].split(",")[0])
+        return httpx.Response(
+            200,
+            json={"code": "Ok", "routes": [{"distance": dest_lon * 100.0, "duration": 600.0}]},
+        )
+
+    mock_client = httpx.Client(transport=httpx.MockTransport(handler))
+    destinations = [(13.08, 80.10), (13.04, 80.25), (13.01, 80.40)]
+    results = routing_mod.compute_routes_batch(13.0, 80.0, destinations, client=mock_client)
+    assert len(results) == 3
+    assert [r.road_distance_km for r in results] == [8.01, 8.03, 8.04]
+    assert all(r.osrm_used for r in results)
+
+
+def test_checkin_normalizes_capability_type(test_env):
+    client, session_factory, _ = test_env
+    h1_id = _seed_test_hospitals(session_factory)[0]
+    db = session_factory()
+    try:
+        db.add(
+            User(
+                username="staff_norm",
+                email="staff_norm@test.local",
+                full_name="Norm Staff",
+                hashed_password=hash_password("staff123"),
+                role="hospital_staff",
+                hospital_id=h1_id,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    token = _get_token(client, "staff_norm", "staff123")
+    resp = client.post(
+        "/checkins",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "hospital_id": h1_id,
+            "capability_type": "  Trauma Bay  ",
+            "reported_status": "available",
+        },
+    )
+    assert resp.status_code == 201
+    assert resp.json()["capability_type"] == "trauma_bay"
+
+
+def test_incident_creation_rate_limit(test_env, monkeypatch):
+    import routes.incidents as incidents_mod
+
+    client, _, _ = test_env
+    monkeypatch.setattr(incidents_mod, "INCIDENT_RATE_LIMIT_MAX_REQUESTS", 2)
+    monkeypatch.setattr(incidents_mod, "INCIDENT_RATE_LIMIT_WINDOW_SECONDS", 60)
+    incidents_mod._incident_request_timestamps.clear()
+
+    payload = {"category": "road_traffic_accident", "latitude": 13.0827, "longitude": 80.2707}
+    assert client.post("/incidents", json=payload).status_code == 201
+    assert client.post("/incidents", json=payload).status_code == 201
+    limited = client.post("/incidents", json=payload)
+    assert limited.status_code == 429
+    assert limited.headers.get("Retry-After") == "60"
+
+
+def test_recommend_respects_max_distance_km_and_max_results(test_env, disable_osrm):
+    client, session_factory, _ = test_env
+    _seed_test_hospitals(session_factory)
+
+    # First check all eligible matches without range/count limits
+    full_resp = client.post(
+        "/recommend",
+        json={
+            "latitude": 28.6139,
+            "longitude": 77.2090,
+            "category": "road_traffic_accident",
+        },
+    )
+    assert full_resp.status_code == 200
+    full_recs = full_resp.json()["recommendations"]
+    assert len(full_recs) >= 2
+
+    # Limit count to 1
+    top1_resp = client.post(
+        "/recommend",
+        json={
+            "latitude": 28.6139,
+            "longitude": 77.2090,
+            "category": "road_traffic_accident",
+            "max_results": 1,
+        },
+    )
+    assert top1_resp.status_code == 200
+    assert len(top1_resp.json()["recommendations"]) == 1
+    assert top1_resp.json()["recommendations"][0]["hospital_id"] == full_recs[0]["hospital_id"]
+
+    # Very small range should exclude distant hospitals
+    tiny_range_resp = client.post(
+        "/recommend",
+        json={
+            "latitude": 28.6139,
+            "longitude": 77.2090,
+            "category": "road_traffic_accident",
+            "max_distance_km": 0.5,
+        },
+    )
+    assert tiny_range_resp.status_code == 200
+    body = tiny_range_resp.json()
+    assert len(body["recommendations"]) <= len(full_recs)
+    assert any("Outside maximum search range" in r for ex in body["excluded_hospitals"] for r in ex["exclusion_reasons"])
+
+
+def test_hospitals_proximity_and_radius_filter(test_env):
+    client, session_factory, _ = test_env
+    _seed_test_hospitals(session_factory)
+
+    resp = client.get("/hospitals?near_lat=28.6139&near_lon=77.2090&radius_km=5")
+    assert resp.status_code == 200
+    hospitals = resp.json()
+    assert len(hospitals) >= 1
+
+
+def test_compute_routes_batch_uses_osrm_table(monkeypatch):
+    import services.routing as routing_mod
+
+    monkeypatch.setattr(routing_mod, "OSRM_ENABLED", True)
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        assert "/table/v1/driving/" in request.url.path
+        return httpx.Response(
+            200,
+            json={
+                "code": "Ok",
+                "distances": [[0.0, 2500.0, 5000.0]],
+                "durations": [[0.0, 300.0, 600.0]],
+            },
+        )
+
+    mock_client = httpx.Client(transport=httpx.MockTransport(handler))
+    res = routing_mod.compute_routes_batch(13.0, 80.0, [(13.02, 80.02), (13.05, 80.05)], client=mock_client)
+    assert len(calls) == 1
+    assert [r.road_distance_km for r in res] == [2.5, 5.0]
+    assert all(r.osrm_used for r in res)
+
+
+def test_batch_ml_prediction_matches_single_predictions():
+    from datetime import datetime, timezone
+    from services.predictor import model_service
+
+    model_service.load()
+    now = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+    items = [
+        {
+            "capability_type": "ct_scan",
+            "previous_status": "available",
+            "minutes_since_update": 15.0,
+            "previous_status_changes": 1,
+            "historical_checkin_frequency": 2.0,
+        },
+        {
+            "capability_type": "operating_theater",
+            "previous_status": "available",
+            "minutes_since_update": 10.0,
+            "previous_status_changes": 0,
+            "historical_checkin_frequency": 1.0,
+        },
+        {
+            "capability_type": "trauma_bay",
+            "previous_status": "unknown",
+            "minutes_since_update": None,
+        },
+    ]
+    batch = model_service.predict_for_capabilities_batch(items, reference_time=now)
+    assert len(batch) == 3
+    single_0 = model_service.predict_for_capability(**items[0], reference_time=now)
+    assert batch[0].predicted_probability == single_0.predicted_probability
+    assert batch[0].predicted_class == single_0.predicted_class
+    assert batch[1].ml_mapping_status == "unsupported"
+    assert batch[2].fallback_mode is True
+
+
+

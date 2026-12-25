@@ -214,9 +214,10 @@ export default function StaffDashboardPage() {
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
           <div className="font-semibold text-slate-800">Prototype Demo Accounts</div>
           <p className="mt-1">
-            Use the demo accounts documented in the backend README (<code>staff_alpha</code>,{' '}
-            <code>staff_beta</code>, or <code>admin_demo</code>). Tokens are stored in{' '}
-            <code>sessionStorage</code> and cleared on sign-out or expiry.
+            Use the demo accounts created by <code>demo_seed.py</code> (
+            <code>demo_staff_central</code>, <code>demo_staff_marina</code>, or{' '}
+            <code>demo_admin</code>). Tokens are stored in <code>sessionStorage</code> and cleared
+            on sign-out or expiry.
           </p>
         </div>
       </div>

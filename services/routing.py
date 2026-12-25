@@ -9,10 +9,11 @@ explicit `routing_note`.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import math
 from dataclasses import dataclass
-from typing import Optional
+from typing import List, Optional, Sequence, Tuple
 
 import httpx
 
@@ -153,3 +154,130 @@ def compute_route(
                 "fallback estimate ONLY — actual road distance is unknown."
             ),
         )
+
+
+def _try_osrm_table(
+    origin_lat: float,
+    origin_lon: float,
+    destinations: Sequence[Tuple[float, float]],
+    client: httpx.Client,
+) -> Optional[List[RouteEstimate]]:
+    """
+    Fetch driving distances and durations from OSRM /table/v1/driving/ in a single HTTP request.
+    Returns None if the table endpoint is unavailable or returns invalid data.
+    """
+    if len(destinations) > 99:
+        return None
+    coords = ";".join(
+        [f"{origin_lon:.6f},{origin_lat:.6f}"]
+        + [f"{d_lon:.6f},{d_lat:.6f}" for d_lat, d_lon in destinations]
+    )
+    url = f"{OSRM_BASE_URL}/table/v1/driving/{coords}"
+    params = {"sources": "0", "annotations": "distance,duration"}
+    try:
+        resp = client.get(url, params=params, timeout=OSRM_TIMEOUT_SECONDS)
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        if not isinstance(data, dict) or data.get("code") != "Ok":
+            return None
+        distances = (data.get("distances") or [None])[0]
+        durations = (data.get("durations") or [None])[0]
+        if (
+            not isinstance(distances, list)
+            or not isinstance(durations, list)
+            or len(distances) != len(destinations) + 1
+            or len(durations) != len(destinations) + 1
+        ):
+            return None
+
+        estimates: List[RouteEstimate] = []
+        for idx, (d_lat, d_lon) in enumerate(destinations, start=1):
+            straight_km = haversine_km(origin_lat, origin_lon, d_lat, d_lon)
+            dist_raw = distances[idx]
+            dur_raw = durations[idx]
+            if dist_raw is None or dur_raw is None:
+                estimates.append(
+                    RouteEstimate(
+                        routing_source="straight_line_estimate_fallback",
+                        road_distance_km=None,
+                        straight_line_distance_km=straight_km,
+                        estimated_travel_minutes=estimate_fallback_minutes(straight_km),
+                        osrm_used=False,
+                        routing_note=(
+                            "OSRM table returned no drivable route for this destination; "
+                            "travel time uses a straight-line fallback estimate ONLY."
+                        ),
+                    )
+                )
+                continue
+            dist_m = float(dist_raw)
+            dur_s = float(dur_raw)
+            if not (math.isfinite(dist_m) and math.isfinite(dur_s)) or dist_m < 0 or dur_s < 0:
+                return None
+            road_km = round(dist_m / 1000.0, 2)
+            travel_min = round(dur_s / 60.0 + DISPATCH_BUFFER_MINUTES, 1)
+            estimates.append(
+                RouteEstimate(
+                    routing_source="osrm",
+                    road_distance_km=road_km,
+                    straight_line_distance_km=straight_km,
+                    estimated_travel_minutes=travel_min,
+                    osrm_used=True,
+                    routing_note=(
+                        f"OSRM road-network route: {road_km:.2f} km driving distance "
+                        f"(+{DISPATCH_BUFFER_MINUTES:.0f} min dispatch buffer; live traffic not included)."
+                    ),
+                )
+            )
+        return estimates
+    except Exception:
+        return None
+
+
+def compute_routes_batch(
+    origin_lat: float,
+    origin_lon: float,
+    destinations: Sequence[Tuple[float, float]],
+    max_workers: int = 6,
+    client: Optional[httpx.Client] = None,
+) -> List[RouteEstimate]:
+    """
+    Compute routes for multiple destinations using OSRM /table (1 HTTP request)
+    with concurrent /route fallback via a shared httpx.Client.
+
+    Preserves destination ordering. When OSRM is disabled or there is <= 1 destination,
+    avoids spawning threads.
+    """
+    if not destinations:
+        return []
+    if not OSRM_ENABLED or len(destinations) == 1:
+        return [
+            compute_route(origin_lat, origin_lon, d_lat, d_lon, client=client)
+            for d_lat, d_lon in destinations
+        ]
+
+    workers = max(1, min(max_workers, len(destinations)))
+    if client is not None:
+        table_res = _try_osrm_table(origin_lat, origin_lon, destinations, client)
+        if table_res is not None:
+            return table_res
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            return list(
+                pool.map(
+                    lambda dest: compute_route(origin_lat, origin_lon, dest[0], dest[1], client=client),
+                    destinations,
+                )
+            )
+
+    with httpx.Client(timeout=OSRM_TIMEOUT_SECONDS) as shared_client:
+        table_res = _try_osrm_table(origin_lat, origin_lon, destinations, shared_client)
+        if table_res is not None:
+            return table_res
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            return list(
+                pool.map(
+                    lambda dest: compute_route(origin_lat, origin_lon, dest[0], dest[1], client=shared_client),
+                    destinations,
+                )
+            )

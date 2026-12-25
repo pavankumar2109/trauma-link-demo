@@ -20,7 +20,7 @@ class CapabilityUpdatePayload(BaseModel):
 @app.post("/predict")
 def get_staleness_estimation(payload: CapabilityUpdatePayload):
     try:
-        input_dict = payload.dict()
+        input_dict = payload.model_dump()
         result = predict_staleness_probability(input_dict)
         return result
     except Exception as e:

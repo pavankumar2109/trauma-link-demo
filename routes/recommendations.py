@@ -93,5 +93,7 @@ def recommend(
         category=category,
         incident_id=incident_id,
         required_capabilities_override=payload.required_capabilities_override,
+        max_distance_km=payload.max_distance_km,
+        max_results=payload.max_results,
         persist=persist,
     )

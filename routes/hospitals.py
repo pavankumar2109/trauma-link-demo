@@ -155,17 +155,37 @@ def _build_hospital_detail(hospital: Hospital, now: datetime) -> HospitalDetailR
     )
 
 
+from services.routing import haversine_km
+
 @router.get("", response_model=List[HospitalSummaryResponse])
 def list_hospitals(
     city: Optional[str] = Query(default=None, description="Optional case-insensitive city filter"),
+    near_lat: Optional[float] = Query(default=None, ge=-90.0, le=90.0, description="Optional origin latitude for proximity/range filtering"),
+    near_lon: Optional[float] = Query(default=None, ge=-180.0, le=180.0, description="Optional origin longitude for proximity/range filtering"),
+    radius_km: Optional[float] = Query(default=None, gt=0.0, le=5000.0, description="Optional maximum straight-line radius in km (requires near_lat & near_lon)"),
+    limit: int = Query(default=100, ge=1, le=500, description="Maximum number of hospitals to return"),
+    offset: int = Query(default=0, ge=0, description="Number of hospitals to skip"),
     db: Session = Depends(get_db),
 ) -> List[HospitalSummaryResponse]:
-    """Retrieve all registered hospitals with their conservative overall freshness state."""
+    """Retrieve registered hospitals with their conservative overall freshness state."""
     now = datetime.now(timezone.utc)
     query = db.query(Hospital).options(joinedload(Hospital.capabilities))
     if city:
         query = query.filter(Hospital.city.ilike(f"%{city.strip()}%"))
-    hospitals = query.order_by(Hospital.id.asc()).all()
+
+    if near_lat is not None and near_lon is not None:
+        hospitals = query.order_by(Hospital.id.asc()).all()
+        with_dist = [
+            (haversine_km(near_lat, near_lon, h.latitude, h.longitude), h)
+            for h in hospitals
+        ]
+        if radius_km is not None:
+            with_dist = [(d, h) for d, h in with_dist if d <= radius_km]
+        with_dist.sort(key=lambda pair: (pair[0], pair[1].id))
+        paged = [h for _, h in with_dist[offset : offset + limit]]
+        return [_build_hospital_summary(h, now) for h in paged]
+
+    hospitals = query.order_by(Hospital.id.asc()).offset(offset).limit(limit).all()
     return [_build_hospital_summary(h, now) for h in hospitals]
 
 

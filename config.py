@@ -136,3 +136,7 @@ DISPATCH_BUFFER_MINUTES: float = float(os.getenv("TRAUMA_LINK_DISPATCH_BUFFER_MI
 VALID_CAPABILITY_STATUSES = {"available", "limited", "unavailable", "unknown"}
 VALID_USER_ROLES = {"admin", "hospital_staff", "dispatcher", "viewer"}
 VALID_SEVERITIES = {"critical", "high", "moderate", "low"}
+
+# Rate limiting for public incident creation (per client IP)
+INCIDENT_RATE_LIMIT_MAX_REQUESTS: int = int(os.getenv("TRAUMA_LINK_INCIDENT_RATE_LIMIT", "30"))
+INCIDENT_RATE_LIMIT_WINDOW_SECONDS: int = int(os.getenv("TRAUMA_LINK_INCIDENT_RATE_WINDOW_SECONDS", "60"))

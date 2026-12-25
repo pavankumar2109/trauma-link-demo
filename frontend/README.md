@@ -11,10 +11,11 @@ Responsive emergency-response dashboard connected directly to the **TRAUMA-LINK 
 ## Installation & Run
 ```powershell
 cd frontend
-Copy-Item .env.example .env   # Adjust VITE_API_BASE_URL if needed
 npm install
 npm run dev
 ```
+
+Vite development mode uses the local FastAPI server at `http://127.0.0.1:8000` by default. Set `VITE_API_BASE_URL` in a local `.env` file only if your backend runs at a different URL. For the single-project Vercel deployment, the frontend uses the same origin as the FastAPI API; see the root [deployment instructions](../README.md#hosted-prototype-single-vercel-project--supabase).
 
 Build for production:
 ```powershell

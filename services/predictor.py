@@ -313,6 +313,127 @@ class FreshnessModelService:
         res = self.predict_staleness_probability(payload_dict)
         return res.model_copy(update={"ml_mapping_status": "mapped"})
 
+    def predict_for_capabilities_batch(
+        self,
+        items: List[Dict[str, Any]],
+        reference_time: Optional[datetime] = None,
+    ) -> List[MLPredictionResult]:
+        """
+        Vectorized batch ML prediction for multiple capabilities in a single DataFrame
+        and single pipeline.predict_proba() call, preserving input order.
+        """
+        if not items:
+            return []
+        ref = reference_time or datetime.now(timezone.utc)
+        results: List[Optional[MLPredictionResult]] = [None] * len(items)
+
+        if not self.loaded or self.pipeline is None or self.optimal_threshold is None:
+            fallback = MLPredictionResult(
+                model_loaded=False,
+                fallback_mode=True,
+                error=self.load_error or "ML model is not loaded; using rule-based freshness only.",
+                disclaimer=ML_DISCLAIMER,
+            )
+            return [fallback for _ in items]
+
+        valid_indices: List[int] = []
+        valid_rows: List[Dict[str, Any]] = []
+
+        for idx, item in enumerate(items):
+            minutes_since_update = item.get("minutes_since_update")
+            if minutes_since_update is None:
+                results[idx] = MLPredictionResult(
+                    model_loaded=self.loaded,
+                    fallback_mode=True,
+                    error="Missing update timestamp; cannot compute minutes_since_update for ML prediction.",
+                    disclaimer=ML_DISCLAIMER,
+                )
+                continue
+
+            capability_type = str(item.get("capability_type", ""))
+            raw_cap = capability_type.strip().lower()
+            mapped_cap = TRAINING_CAPABILITY_MAP.get(raw_cap)
+            if mapped_cap is None:
+                results[idx] = MLPredictionResult(
+                    model_loaded=self.loaded,
+                    fallback_mode=True,
+                    error=(
+                        f"Unsupported capability_type '{capability_type}' for ML model "
+                        "(no clinically equivalent training category); using rule-based freshness only."
+                    ),
+                    disclaimer=ML_DISCLAIMER,
+                    ml_mapping_status="unsupported",
+                )
+                continue
+
+            raw_prev = str(item.get("previous_status") or "unknown").strip().lower()
+            mapped_prev = TRAINING_STATUS_MAP.get(raw_prev, raw_prev.capitalize())
+            payload_dict = {
+                "capability_type": mapped_cap,
+                "previous_status": mapped_prev,
+                "hour_of_day": int(ref.hour),
+                "day_of_week": int(ref.weekday()),
+                "minutes_since_update": float(max(0.0, float(minutes_since_update))),
+                "previous_status_changes": int(max(0, int(item.get("previous_status_changes", 0) or 0))),
+                "historical_checkin_frequency": float(
+                    max(0.0, float(item.get("historical_checkin_frequency", 1.0) or 0.0))
+                ),
+            }
+            try:
+                validated = self.validate_features(payload_dict)
+                valid_indices.append(idx)
+                valid_rows.append(validated)
+            except Exception as exc:
+                results[idx] = MLPredictionResult(
+                    model_loaded=self.loaded,
+                    fallback_mode=True,
+                    error=f"Prediction error: {exc}",
+                    disclaimer=ML_DISCLAIMER,
+                    ml_mapping_status="mapped",
+                )
+
+        if valid_rows:
+            try:
+                cat_features, num_features = self._expected_features()
+                ordered_cols = cat_features + num_features
+                batch_df = pd.DataFrame(valid_rows, columns=ordered_cols)
+                probs = self.pipeline.predict_proba(batch_df)[:, 1]
+                threshold = float(self.optimal_threshold)
+                for row_pos, orig_idx in enumerate(valid_indices):
+                    prob = float(probs[row_pos])
+                    results[orig_idx] = MLPredictionResult(
+                        model_loaded=True,
+                        predicted_probability=round(prob, 6),
+                        predicted_class=int(prob >= threshold),
+                        applied_decision_threshold=round(threshold, 6),
+                        fallback_mode=False,
+                        ml_mapping_status="mapped",
+                        error=None,
+                        disclaimer=ML_DISCLAIMER,
+                    )
+            except Exception as exc:
+                logger.warning("Batch ML staleness prediction failed: %s", exc)
+                for orig_idx in valid_indices:
+                    results[orig_idx] = MLPredictionResult(
+                        model_loaded=self.loaded,
+                        fallback_mode=True,
+                        error=f"Prediction error: {exc}",
+                        disclaimer=ML_DISCLAIMER,
+                        ml_mapping_status="mapped",
+                    )
+
+        return [
+            r
+            if r is not None
+            else MLPredictionResult(
+                model_loaded=self.loaded,
+                fallback_mode=True,
+                error="Prediction unavailable.",
+                disclaimer=ML_DISCLAIMER,
+            )
+            for r in results
+        ]
+
     def info(self) -> Dict[str, Any]:
         """Return safe model diagnostic summary for /health and /evaluation."""
         return {

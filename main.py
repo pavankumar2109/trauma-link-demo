@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import AsyncGenerator
 
 from fastapi import Depends, FastAPI, HTTPException, status
@@ -210,18 +211,24 @@ def get_hospital_freshness(
         )
 
     now = datetime.now(timezone.utc)
-    details = []
-    for cap in hospital.capabilities:
-        base_detail = evaluate_capability_freshness(cap, now=now)
-        ml_advisory = model_service.predict_for_capability(
-            capability_type=cap.capability_type,
-            previous_status=cap.previous_status or cap.status,
-            minutes_since_update=base_detail.age_minutes,
-            previous_status_changes=cap.previous_status_changes,
-            historical_checkin_frequency=cap.historical_checkin_frequency,
-            reference_time=now,
-        )
-        details.append(base_detail.model_copy(update={"ml_staleness_advisory": ml_advisory}))
+    base_details = [evaluate_capability_freshness(cap, now=now) for cap in hospital.capabilities]
+    ml_advisories = model_service.predict_for_capabilities_batch(
+        [
+            {
+                "capability_type": cap.capability_type,
+                "previous_status": cap.previous_status or cap.status,
+                "minutes_since_update": base_detail.age_minutes,
+                "previous_status_changes": cap.previous_status_changes,
+                "historical_checkin_frequency": cap.historical_checkin_frequency,
+            }
+            for cap, base_detail in zip(hospital.capabilities, base_details)
+        ],
+        reference_time=now,
+    )
+    details = [
+        base_detail.model_copy(update={"ml_staleness_advisory": ml_advisory})
+        for base_detail, ml_advisory in zip(base_details, ml_advisories)
+    ]
 
     overall = aggregate_overall_freshness(d.freshness_state for d in details)
     return HospitalFreshnessResponse(
@@ -291,3 +298,8 @@ def health_check(db: Session = Depends(get_db)) -> HealthResponse:
         disclaimer=EMERGENCY_DISCLAIMER,
         timestamp=datetime.now(timezone.utc),
     )
+
+
+frontend_dist = Path(__file__).resolve().parent / "frontend" / "dist"
+if frontend_dist.is_dir():
+    app.frontend("/", directory=str(frontend_dist), fallback="index.html")

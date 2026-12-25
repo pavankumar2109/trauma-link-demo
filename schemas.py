@@ -114,6 +114,11 @@ class CapabilityCreate(BaseModel):
     notes: Optional[str] = Field(default=None, max_length=500)
     historical_checkin_frequency: float = Field(default=1.0, ge=0.0)
 
+    @field_validator("capability_type")
+    @classmethod
+    def normalize_capability_type(cls, v: str) -> str:
+        return v.strip().lower().replace(" ", "_")
+
 
 class CapabilityResponse(BaseModel):
     id: int
@@ -215,6 +220,11 @@ class StaffCheckInCreate(BaseModel):
     source: str = Field(default="staff_self_reported", max_length=100)
     notes: Optional[str] = Field(default=None, max_length=500)
 
+    @field_validator("capability_type")
+    @classmethod
+    def normalize_capability_type(cls, v: str) -> str:
+        return v.strip().lower().replace(" ", "_")
+
 
 class StaffCheckInResponse(BaseModel):
     id: int
@@ -301,6 +311,8 @@ class RecommendRequest(BaseModel):
     category: Optional[str] = Field(default=None, min_length=2, max_length=100)
     severity: SeverityLevel = "high"
     required_capabilities_override: Optional[List[str]] = None
+    max_distance_km: Optional[float] = Field(default=None, gt=0.0, le=5000.0)
+    max_results: Optional[int] = Field(default=None, ge=1, le=100)
 
     @field_validator("category")
     @classmethod

@@ -20,6 +20,8 @@ export default function NewIncidentPage() {
   const [longitude, setLongitude] = useState('80.2707')
   const [locationDescription, setLocationDescription] = useState('')
   const [notes, setNotes] = useState('')
+  const [maxDistanceKm, setMaxDistanceKm] = useState('')
+  const [maxResults, setMaxResults] = useState('5')
   const [submitting, setSubmitting] = useState(false)
   const [locating, setLocating] = useState(false)
   const [locationError, setLocationError] = useState('')
@@ -127,10 +129,20 @@ export default function NewIncidentPage() {
         longitude: Number(longitude),
         category,
         required_capabilities_override: selectedCaps,
+        ...(maxDistanceKm ? { max_distance_km: Number(maxDistanceKm) } : {}),
+        ...(maxResults ? { max_results: Number(maxResults) } : {}),
       })
 
-      const capsQuery = encodeURIComponent(selectedCaps.join(','))
-      navigate(`/recommendations/${incident.id}?caps=${capsQuery}`, {
+      try {
+        sessionStorage.setItem(`trauma_link_incident_${incident.id}`, JSON.stringify(incident))
+      } catch {
+        // Ignore storage quota errors
+      }
+
+      const params = new URLSearchParams({ caps: selectedCaps.join(',') })
+      if (maxDistanceKm) params.set('maxDist', maxDistanceKm)
+      if (maxResults) params.set('maxResults', maxResults)
+      navigate(`/recommendations/${incident.id}?${params.toString()}`, {
         state: { incident, recommendation: recResult },
       })
     } catch (err) {
@@ -362,6 +374,42 @@ export default function NewIncidentPage() {
               placeholder="Brief non-PII note for prototype"
               className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-red-500 focus:outline-hidden focus:ring-2 focus:ring-red-200"
             />
+          </div>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label htmlFor="max_distance_km" className="block text-sm font-semibold text-slate-800">
+              Search Range (km)
+            </label>
+            <select
+              id="max_distance_km"
+              value={maxDistanceKm}
+              onChange={(e) => setMaxDistanceKm(e.target.value)}
+              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-red-500 focus:outline-hidden focus:ring-2 focus:ring-red-200"
+            >
+              <option value="">Any distance</option>
+              <option value="15">Within 15 km</option>
+              <option value="30">Within 30 km</option>
+              <option value="50">Within 50 km</option>
+              <option value="100">Within 100 km</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="max_results" className="block text-sm font-semibold text-slate-800">
+              Max Hospitals Returned
+            </label>
+            <select
+              id="max_results"
+              value={maxResults}
+              onChange={(e) => setMaxResults(e.target.value)}
+              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-red-500 focus:outline-hidden focus:ring-2 focus:ring-red-200"
+            >
+              <option value="3">Top 3</option>
+              <option value="5">Top 5</option>
+              <option value="10">Top 10</option>
+              <option value="">All eligible</option>
+            </select>
           </div>
         </div>
 

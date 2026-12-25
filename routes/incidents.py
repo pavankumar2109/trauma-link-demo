@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
-import uuid
+from collections import defaultdict, deque
 from datetime import datetime, timezone
-from typing import List, Optional
+import threading
+import time
+from typing import Deque, Dict, List, Optional
+import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session, joinedload
 
 from auth import get_optional_user, require_roles
-from config import EMERGENCY_DISCLAIMER
+from config import (
+    EMERGENCY_DISCLAIMER,
+    INCIDENT_RATE_LIMIT_MAX_REQUESTS,
+    INCIDENT_RATE_LIMIT_WINDOW_SECONDS,
+)
 from database import get_db
 from models import Incident, IncidentStatusEvent, User
 from schemas import (
@@ -22,6 +29,35 @@ from schemas import (
 from services.matching import resolve_required_capabilities
 
 router = APIRouter(prefix="/incidents", tags=["Incidents"])
+
+_rate_limit_lock = threading.Lock()
+_incident_request_timestamps: Dict[str, Deque[float]] = defaultdict(deque)
+
+
+def _enforce_incident_rate_limit(request: Request) -> None:
+    """Enforce a per-client-IP sliding-window rate limit on incident creation."""
+    limit = INCIDENT_RATE_LIMIT_MAX_REQUESTS
+    window = INCIDENT_RATE_LIMIT_WINDOW_SECONDS
+    if limit <= 0 or window <= 0:
+        return
+
+    forwarded_for = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    client_ip = forwarded_for or (request.client.host if request.client else "unknown")
+    now = time.monotonic()
+    cutoff = now - window
+
+    with _rate_limit_lock:
+        timestamps = _incident_request_timestamps[client_ip]
+        while timestamps and timestamps[0] <= cutoff:
+            timestamps.popleft()
+        if len(timestamps) >= limit:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many incident submissions. Please wait before submitting again.",
+                headers={"Retry-After": str(window)},
+            )
+        timestamps.append(now)
+
 
 _ALLOWED_STATUS_TRANSITIONS = {
     "open": {"contacted", "cancelled"},
@@ -55,10 +91,12 @@ def _to_response(incident: Incident) -> IncidentResponse:
 @router.post("", response_model=IncidentResponse, status_code=status.HTTP_201_CREATED)
 def create_incident(
     payload: IncidentCreate,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_user),
 ) -> IncidentResponse:
     """Create a new trauma incident and resolve its prototype required capabilities."""
+    _enforce_incident_rate_limit(request)
     incident = Incident(
         incident_code=f"INC-{uuid.uuid4().hex[:8].upper()}",
         category=payload.category,

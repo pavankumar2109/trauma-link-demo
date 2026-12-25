@@ -28,6 +28,7 @@ from services.freshness import (
 from services.predictor import model_service
 from services.routing import (
     compute_route,
+    compute_routes_batch,
     estimate_fallback_minutes,
     haversine_km,
 )
@@ -70,6 +71,8 @@ def recommend_hospitals(
     category: str,
     incident_id: Optional[int] = None,
     required_capabilities_override: Optional[List[str]] = None,
+    max_distance_km: Optional[float] = None,
+    max_results: Optional[int] = None,
     persist: bool = True,
 ) -> RecommendResponse:
     """
@@ -88,15 +91,31 @@ def recommend_hospitals(
 
     hospitals = db.query(Hospital).options(joinedload(Hospital.capabilities)).all()
 
-    eligible: List[Tuple[Hospital, HospitalRecommendationItem]] = []
+    eligible_candidates: List[Tuple[Hospital, List[Tuple[Capability, CapabilityFreshnessDetail]], List[float]]] = []
     excluded: List[ExcludedHospitalItem] = []
 
     for hospital in hospitals:
+        if max_distance_km is not None:
+            straight_km = haversine_km(latitude, longitude, hospital.latitude, hospital.longitude)
+            if straight_km > max_distance_km:
+                excluded.append(
+                    ExcludedHospitalItem(
+                        hospital_id=hospital.id,
+                        hospital_code=hospital.code,
+                        hospital_name=hospital.name,
+                        exclusion_reasons=[
+                            f"Outside maximum search range of {max_distance_km:.1f} km "
+                            f"(straight-line distance: {straight_km:.1f} km)."
+                        ],
+                    )
+                )
+                continue
+
         cap_map: Dict[str, Capability] = {
             c.capability_type.strip().lower(): c for c in hospital.capabilities
         }
         exclusion_reasons: List[str] = []
-        matched_details: List[CapabilityFreshnessDetail] = []
+        matched_pairs: List[Tuple[Capability, CapabilityFreshnessDetail]] = []
         cap_scores: List[float] = []
 
         for req_cap in required_caps:
@@ -109,29 +128,18 @@ def recommend_hospitals(
             # Evaluate deterministic freshness FIRST
             temp_detail = evaluate_capability_freshness(cap_obj, now=now)
 
-            # Attach advisory-only ML staleness prediction (never used to gate availability)
-            ml_advisory = model_service.predict_for_capability(
-                capability_type=cap_obj.capability_type,
-                previous_status=cap_obj.previous_status or cap_obj.status,
-                minutes_since_update=temp_detail.age_minutes,
-                previous_status_changes=cap_obj.previous_status_changes,
-                historical_checkin_frequency=cap_obj.historical_checkin_frequency,
-                reference_time=now,
-            )
-            detail = temp_detail.model_copy(update={"ml_staleness_advisory": ml_advisory})
-
-            if not detail.confirmed_available:
+            if not temp_detail.confirmed_available:
                 exclusion_reasons.append(
-                    f"Capability '{req_cap}' excluded ({detail.freshness_state}, "
-                    f"reported '{detail.reported_status}'): {detail.reason}"
+                    f"Capability '{req_cap}' excluded ({temp_detail.freshness_state}, "
+                    f"reported '{temp_detail.reported_status}'): {temp_detail.reason}"
                 )
             else:
-                matched_details.append(detail)
+                matched_pairs.append((cap_obj, temp_detail))
                 cap_scores.append(
                     freshness_numeric_score(
-                        detail.freshness_state,
-                        detail.age_minutes,
-                        detail.current_threshold_minutes,
+                        temp_detail.freshness_state,
+                        temp_detail.age_minutes,
+                        temp_detail.current_threshold_minutes,
                     )
                 )
 
@@ -146,13 +154,39 @@ def recommend_hospitals(
             )
             continue
 
-        # Only call OSRM routing for ELIGIBLE hospitals
-        route = compute_route(
-            origin_lat=latitude,
-            origin_lon=longitude,
-            dest_lat=hospital.latitude,
-            dest_lon=hospital.longitude,
-        )
+        eligible_candidates.append((hospital, matched_pairs, cap_scores))
+
+    # Batch-predict ML advisories for all eligible capabilities in ONE vectorized model call
+    batch_ml_inputs: List[Dict[str, object]] = []
+    for _h, matched_pairs, _scores in eligible_candidates:
+        for cap_obj, temp_detail in matched_pairs:
+            batch_ml_inputs.append(
+                {
+                    "capability_type": cap_obj.capability_type,
+                    "previous_status": cap_obj.previous_status or cap_obj.status,
+                    "minutes_since_update": temp_detail.age_minutes,
+                    "previous_status_changes": cap_obj.previous_status_changes,
+                    "historical_checkin_frequency": cap_obj.historical_checkin_frequency,
+                }
+            )
+    batch_ml_results = model_service.predict_for_capabilities_batch(batch_ml_inputs, reference_time=now)
+
+    # Only call OSRM routing for ELIGIBLE hospitals, concurrently with a shared HTTP client
+    routes = compute_routes_batch(
+        origin_lat=latitude,
+        origin_lon=longitude,
+        destinations=[(h.latitude, h.longitude) for h, _, _ in eligible_candidates],
+    )
+
+    eligible: List[Tuple[Hospital, HospitalRecommendationItem]] = []
+    ml_cursor = 0
+    for (hospital, matched_pairs, cap_scores), route in zip(eligible_candidates, routes):
+        matched_details: List[CapabilityFreshnessDetail] = []
+        for _cap_obj, temp_detail in matched_pairs:
+            ml_advisory = batch_ml_results[ml_cursor]
+            ml_cursor += 1
+            matched_details.append(temp_detail.model_copy(update={"ml_staleness_advisory": ml_advisory}))
+
         avg_freshness_score = round(sum(cap_scores) / len(cap_scores), 4) if cap_scores else 0.0
         composite_score = _compute_composite_score(route.estimated_travel_minutes, avg_freshness_score)
         overall_freshness = aggregate_overall_freshness(d.freshness_state for d in matched_details)
@@ -196,14 +230,21 @@ def recommend_hospitals(
 
     # Rank eligible hospitals: highest composite score first, tie-break by lowest travel time
     eligible.sort(key=lambda pair: (-pair[1].composite_score, pair[1].estimated_travel_minutes))
+    total_eligible_count = len(eligible)
+    limited_eligible = eligible[:max_results] if max_results is not None else eligible
     ranked_items: List[HospitalRecommendationItem] = []
-    for idx, (_hospital, item) in enumerate(eligible, start=1):
+    for idx, (_hospital, item) in enumerate(limited_eligible, start=1):
         ranked_items.append(item.model_copy(update={"rank": idx}))
 
     match_found = len(ranked_items) > 0
     if match_found:
+        count_note = (
+            f"Showing top {len(ranked_items)} of {total_eligible_count} eligible hospital(s)"
+            if max_results is not None and total_eligible_count > len(ranked_items)
+            else f"Found {len(ranked_items)} eligible hospital(s)"
+        )
         message = (
-            f"Found {len(ranked_items)} eligible hospital(s) with Current confirmed availability "
+            f"{count_note} with Current confirmed availability "
             f"for '{normalized_category}'. {len(excluded)} hospital(s) excluded."
         )
     else:

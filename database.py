@@ -119,11 +119,16 @@ def run_migrations(target_engine: Engine | None = None) -> list[str]:
                 conn.execute(
                     text("UPDATE incidents SET status_updated_at = created_at WHERE status_updated_at IS NULL")
                 )
+            id_col_def = (
+                "SERIAL PRIMARY KEY"
+                if eng.dialect.name == "postgresql"
+                else "INTEGER PRIMARY KEY"
+            )
             conn.execute(
                 text(
-                    """
+                    f"""
                     CREATE TABLE IF NOT EXISTS incident_status_events (
-                        id INTEGER PRIMARY KEY,
+                        id {id_col_def},
                         incident_id INTEGER NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
                         previous_status VARCHAR(30),
                         new_status VARCHAR(30) NOT NULL,
