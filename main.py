@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -58,6 +59,20 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     """Startup & shutdown lifecycle: initialize database and load ML model ONCE."""
     logger.info("Initializing TRAUMA-LINK database schema...")
     init_db()
+    if os.getenv("VERCEL"):
+        from database import SessionLocal
+        db = SessionLocal()
+        try:
+            if db.query(Hospital.id).first() is None:
+                from demo_seed import seed_scenarios
+                from tn_hospitals_seed import seed_tamil_nadu_hospitals
+
+                seed_scenarios()
+                seed_tamil_nadu_hospitals("Chennai")
+        except Exception as exc:
+            logger.warning("Vercel auto-seed skipped/failed: %s", exc)
+        finally:
+            db.close()
     logger.info("Loading ML staleness prediction model once at startup...")
     loaded = model_service.load()
     if loaded:

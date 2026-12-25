@@ -34,8 +34,11 @@ def _normalize_database_url(url: str) -> str:
     return url
 
 
+_DEFAULT_SQLITE_PATH = (
+    Path("/tmp/trauma_link.db") if os.getenv("VERCEL") else (BASE_DIR / "trauma_link.db")
+)
 DATABASE_URL: str = _normalize_database_url(
-    os.getenv("TRAUMA_LINK_DATABASE_URL", f"sqlite:///{BASE_DIR / 'trauma_link.db'}")
+    os.getenv("TRAUMA_LINK_DATABASE_URL", f"sqlite:///{_DEFAULT_SQLITE_PATH}")
 )
 _PLACEHOLDER_SECRETS = {
     "replace-with-a-strong-random-32-byte-secret",
