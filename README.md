@@ -1,93 +1,124 @@
-# TRAUMA-LINK Backend (Enhanced Prototype v1.1.0)
+# TRAUMA-LINK (v1.1.0)
 
-FastAPI + SQLAlchemy + SQLite backend combining a **deterministic hospital capability freshness engine**, **OSRM road-network routing with transparent fallback**, **strict RBAC**, **rolling 24-hour check-in frequency**, and the existing **advisory-only ML staleness prediction model** (`ml_artifacts/`).
+**Safety-first trauma hospital capability freshness & road-network routing prototype** built with **FastAPI**, **SQLAlchemy**, **React 19 + Vite + Tailwind CSS + Leaflet**, **OSRM**, and an **advisory-only ML staleness model**.
 
-> **Safety Disclaimer:** PROTOTYPE ONLY — NEVER delay emergency calls or replace **108/112** dispatcher or qualified clinical judgment. All seeded hospital records are clearly labelled **DEMO** data, and all training rows in `ml_artifacts/training_dataset.csv` are **SYNTHETIC_SIMULATED**.
+* **Live Demo:** [https://trauma-link-demo.vercel.app](https://trauma-link-demo.vercel.app)
+
+> **Safety Disclaimer:** PROTOTYPE ONLY — NEVER delay emergency calls or replace **108/112** dispatcher or qualified clinical judgment. All seeded demo records are clearly labelled **DEMO** data, public-directory hospital locations are intentionally marked **Unknown** (`public_directory_unverified`) until authorized staff check in, and all training rows in `ml_artifacts/training_dataset.csv` are **SYNTHETIC_SIMULATED**.
+
+---
+
+## Key Features
+
+* **Deterministic Freshness Engine (`Current` / `Stale` / `Expired` / `Unknown`):** Evaluates every capability against capability-specific expiry thresholds. Missing, `Stale`, `Expired`, `Unknown`, or non-`available` capabilities are **strictly excluded**.
+* **Honest Refusal:** If no hospital qualifies for an incident's required capabilities, TRAUMA-LINK refuses to guess and instructs the user to call **108 / 112** immediately.
+* **Range & Count Controls:** Filter recommendations by `max_distance_km` and cap results with `max_results` (also exposed in the New Incident UI), plus proximity/radius filtering (`near_lat`, `near_lon`, `radius_km`) and pagination on `GET /hospitals`.
+* **OSRM Matrix Routing + Honest Fallback:** Uses single-request **OSRM `/table/v1/driving/`** matrix routing (with concurrent `/route` fallback) and never mislabels straight-line Haversine distance as actual road distance.
+* **Batched Advisory ML Model:** Runs a Gradient Boosting Classifier (`freshness_model.joblib`) via vectorized batch inference (`predict_for_capabilities_batch`) to warn about potential staleness without ever overriding deterministic availability rules.
+* **RBAC, Check-In Audits & Rate Limiting:** JWT + bcrypt authentication (`admin`, `hospital_staff`, `dispatcher`, `viewer`), hospital-scoped check-ins with rolling 24h frequency, incident status timelines, and per-IP rate limiting on `POST /incidents`.
 
 ---
 
 ## Project Structure
 
 ```text
-trauma link/
-├── .env.example                # Environment variables template (secrets, CORS, OSRM)
-├── main.py                     # FastAPI entry point, CORS, lifespan startup, /health, /evaluation, /freshness, /auth
-├── config.py                   # Env-backed settings, thresholds, incident-capability mappings
-├── database.py                 # SQLite WAL + FK engine + idempotent schema_migrations
-├── models.py                   # ORM tables (Hospitals, Capabilities, Specialists, StaffCheckIns, Incidents, Recommendations, Users)
-├── schemas.py                  # Pydantic v2 validation & honest routing/ML response schemas
+Trauma-Link/
+├── .env.example                # Environment variables template (secrets, CORS, OSRM, rate limits)
+├── main.py                     # FastAPI app, CORS, lifespan startup, /health, /evaluation, /freshness, /auth
+├── config.py                   # Env-backed settings, freshness thresholds, mappings, rate-limit config
+├── database.py                 # SQLite WAL / PostgreSQL engine + idempotent schema_migrations
+├── models.py                   # ORM tables (Hospital, Capability, Specialist, StaffCheckIn, Incident, IncidentStatusEvent, Recommendation, User)
+├── schemas.py                  # Pydantic v2 schemas, normalization, range/count & ML contracts
 ├── auth.py                     # JWT + bcrypt auth & role-based access control
-├── seed.py                     # Idempotent DEMO data loader
-├── requirements.txt
+├── demo_seed.py                # Idempotent Chennai synthetic demo seed (10 scenarios + demo users)
+├── tn_hospitals_seed.py        # Public Tamil Nadu hospital directory (status='unknown', unverified)
+├── india_hospitals_seed.py     # Public pan-India apex trauma hospital directory (status='unknown')
+├── seed.py                     # Original MetroDemo seed script
+├── pyproject.toml              # Vercel runtime dependencies + frontend build hook
+├── vercel.json                 # Vercel Python function config (includes ml_artifacts/**)
+├── render.yaml                 # Render Blueprint deployment config
+├── requirements.txt            # Backend Python dependencies
 ├── routes/
-│   ├── hospitals.py            # POST /hospitals (admin), GET /hospitals, GET /hospitals/{id}
-│   ├── incidents.py            # POST/GET /incidents, GET /incidents/{id}
-│   ├── checkins.py             # POST /checkins (staff/admin), GET /checkins (auth), rolling 24h frequency
+│   ├── hospitals.py            # POST /hospitals (admin), GET /hospitals (paginated + radius filter), GET /hospitals/{id}
+│   ├── incidents.py            # POST /incidents (rate-limited), GET /incidents, PATCH /incidents/{id}/status, GET /timeline
+│   ├── checkins.py             # POST /checkins (staff/admin), GET /checkins, rolling 24h frequency
 │   └── recommendations.py      # POST /recommend
 ├── services/
 │   ├── freshness.py            # Deterministic Current / Stale / Expired / Unknown engine
-│   ├── routing.py              # OSRM driving route client + safe fallback (never fakes road distance)
-│   ├── matching.py             # Filtering, ranking, exclusion reasons & refusal logic
-│   └── predictor.py            # Safe ML wrapper with strict feature validation & no silent clinical aliasing
-├── ml_artifacts/               # Original uploaded artifacts (preserved untouched)
+│   ├── routing.py              # OSRM /table + /route client with transparent straight-line fallback
+│   ├── matching.py             # Range pre-filtering, batch ML, OSRM ranking & honest refusal
+│   └── predictor.py            # Batched ML wrapper with strict feature validation & no silent aliasing
+├── frontend/                   # React 19 + Vite + Tailwind CSS + Leaflet SPA (code-split routes)
+├── ml_artifacts/               # Serialized model, feature definitions, metadata & training dataset
 └── tests/
-    └── test_api.py             # 9 comprehensive test suites covering RBAC, OSRM, ML, concurrency & migrations
+    ├── test_api.py             # API, RBAC, OSRM, ML batching, rate-limit & migration tests
+    └── test_seeds.py           # Idempotency & safety-invariant tests for all seed scripts
 ```
 
 ---
 
-## Setup, Migration & Execution
+## Local Setup & Run
 
-GitHub Actions runs the backend test suite and frontend production build on pushes and pull requests.
+GitHub Actions (`.github/workflows/ci.yml`) runs the backend test suite and frontend production build on every push and pull request.
+
+### 1. Backend Setup
 
 ```powershell
-# 1. Activate virtual environment
+# Activate virtual environment (or create one with python -m venv .venv)
 .\.venv\Scripts\Activate.ps1
 
-# 2. Install dependencies (if fresh environment)
+# Install Python dependencies
 pip install -r requirements.txt
 
-# 3. Configure environment variables (TRAUMA_LINK_SECRET_KEY is mandatory)
+# Configure environment variables (TRAUMA_LINK_SECRET_KEY is mandatory)
 Copy-Item .env.example .env
-# Edit .env and set a strong random TRAUMA_LINK_SECRET_KEY (the server refuses to start
-# if it is missing, blank, or still the placeholder value).
-# Example generator:
+# Edit .env and set a strong random TRAUMA_LINK_SECRET_KEY, e.g.:
 #   python -c "import secrets; print(secrets.token_urlsafe(32))"
 
-# 4. Run safe idempotent migrations + seed DEMO data (preserves existing data)
-python seed.py
+# Seed Chennai synthetic demo data + public Tamil Nadu hospital locations (idempotent)
+python demo_seed.py
+python -c "from tn_hospitals_seed import seed_tamil_nadu_hospitals; seed_tamil_nadu_hospitals('Chennai')"
 
-# 5. Run the test suite
-pytest -v
+# Run the backend test suite (31 tests)
+pytest -q
 
-# 6. Start the backend
+# Start the FastAPI server
 uvicorn main:app --reload
 ```
 
 Interactive OpenAPI docs: `http://127.0.0.1:8000/docs`
 
-### Hosted prototype (single Vercel project + Supabase)
+### 2. Frontend Setup
 
-This deployment is for a **public, prototype-only demonstration using synthetic data**. Do not enter patient information or rely on it for real emergency coordination. Free hosting plans may sleep, pause, or impose usage limits and are not an availability guarantee.
+```powershell
+cd frontend
+npm ci
 
-Vercel serves the Vite frontend as static assets and runs the FastAPI API in a Python Function. Both use the same origin, so the frontend does not need a separate backend URL. A managed PostgreSQL database is still required; Vercel Functions do not provide persistent local storage. `render.yaml` remains available for the separate Render-backend deployment.
+# Run Vite dev server (connects to http://127.0.0.1:8000)
+npm run dev
 
-1. Create a Supabase PostgreSQL project and keep its connection string private.
-2. Import the repository into Vercel with the repository root (the directory containing `main.py`) as the project root, not `frontend/`. Vercel uses `pyproject.toml` to install the frontend dependencies and build `frontend/dist`; `main.py` serves that SPA alongside the API.
-3. Set these Vercel environment variables for Production (and Preview if needed):
-   - `TRAUMA_LINK_DATABASE_URL`: the Supabase PostgreSQL connection string.
-   - `TRAUMA_LINK_SECRET_KEY`: a unique, strong secret. Do not use the development placeholder.
-   - `TRAUMA_LINK_CORS_ORIGINS`: the exact Vercel origin, plus any preview origins that need cross-origin access.
-4. Deploy, then verify `/health`, `/docs`, and a client-side route such as `/hospitals`. `VITE_API_BASE_URL` is not required for this single-origin deployment. For the separate Render API setup, set it to the Render API origin at frontend build time.
-5. The Vercel deployment does not seed database records. If you want the Chennai demo dataset, run `demo_seed.py` once against the configured database, supplying the five `TRAUMA_LINK_DEMO_*_PASSWORD` values it requires. The optional `tn_hospitals_seed.py` script adds public location-only records; capability availability remains unknown. Keep credentials private and do not use the hosted demo accounts or data for real clinical activity.
+# Or build production bundle into frontend/dist (served automatically by main.py)
+npm run build
+```
 
-The separate Render Blueprint still seeds demo data on startup and requires Supabase and the exact CORS origin to be configured. Do not use its generated prototype accounts or hosted database for real clinical or patient data.
+---
+
+## Hosting (Vercel / Render)
+
+This hosted deployment is for **prototype demonstration using synthetic/public-directory data**. Do not enter real patient information or rely on it for live clinical dispatch.
+
+* **Vercel (Single-Origin SPA + FastAPI):**
+  * `pyproject.toml` installs the backend Python dependencies and builds `frontend/dist` (`main.py` serves both the API and the built SPA).
+  * Set `TRAUMA_LINK_SECRET_KEY` in Vercel Environment Variables.
+  * For persistent storage, set `TRAUMA_LINK_DATABASE_URL` to a managed PostgreSQL database (e.g., Supabase). If `TRAUMA_LINK_DATABASE_URL` is omitted on Vercel, `config.py` falls back to ephemeral `/tmp/trauma_link.db` and `main.py` auto-seeds the Chennai demo + public directory records on cold start.
+* **Render (`render.yaml`):**
+  * Runs `demo_seed.py` and `tn_hospitals_seed.py` at startup and connects to your configured PostgreSQL `TRAUMA_LINK_DATABASE_URL`.
 
 ### Safe Database Migrations
-`init_db()` automatically runs `run_migrations()` on startup for SQLite or PostgreSQL, tracking applied versions in `schema_migrations`:
+`init_db()` runs `run_migrations()` idempotently on startup for both SQLite and PostgreSQL, tracking versions in `schema_migrations`:
 - `001_initial_schema`: creates base tables if missing.
 - `002_recommendation_routing_columns`: non-destructively adds `road_distance_km`, `straight_line_distance_km`, and `routing_source` to `recommendations`.
-- `003_incident_status_timeline`: adds manual incident status and audit timeline fields/events.
+- `003_incident_status_timeline`: adds incident status and audit timeline table/columns (dialect-aware `SERIAL` on Postgres, `INTEGER PRIMARY KEY` on SQLite).
 
 ---
 
@@ -96,38 +127,23 @@ The separate Render Blueprint still seeds demo data on startup and requires Supa
 | Method | Endpoint | Access | Notes |
 |---|---|---|---|
 | `GET` | `/health` | Public | DB status, ML model status, freshness mode |
-| `GET` | `/evaluation` | Public | System counts, thresholds, routing config, ML metadata/metrics, supported/unsupported mappings |
+| `GET` | `/evaluation` | Public | System counts, thresholds, routing config, ML metadata/metrics |
 | `POST` | `/auth/register` | Public (`viewer` only) / `admin` (privileged) | Blocks unauthenticated privilege escalation (`403`) |
 | `POST` | `/auth/token` | Public | OAuth2 password login returning Bearer JWT |
 | `GET` | `/auth/me` | Authenticated | Current user profile |
 | `POST` | `/hospitals` | `admin` only | Register hospital + optional capabilities/specialists |
-| `GET` | `/hospitals` | Public | List hospitals with conservative overall freshness |
+| `GET` | `/hospitals` | Public | List hospitals with `city`, `near_lat`/`near_lon`/`radius_km`, `limit`, `offset` |
 | `GET` | `/hospitals/{id}` | Public | Full hospital detail with `self-reported` labels |
-| `GET` | `/freshness/{hospital_id}` | Public | Per-capability freshness + advisory ML prediction |
-| `POST` | `/checkins` | `hospital_staff` / `admin` | Records updater, source, timestamp, rolling 24h frequency; staff cannot spoof `verified_audit` |
+| `GET` | `/freshness/{hospital_id}` | Public | Per-capability freshness + batched advisory ML prediction |
+| `POST` | `/checkins` | `hospital_staff` / `admin` | Records updater, source, timestamp, rolling 24h frequency |
 | `GET` | `/checkins` | `hospital_staff` / `dispatcher` / `admin` | Audit history (staff scoped to their assigned hospital) |
-| `POST` | `/incidents` | Optional auth | Create trauma incident & resolve required capabilities |
+| `POST` | `/incidents` | Optional auth | Create trauma incident (per-IP sliding-window rate limited) |
 | `GET` | `/incidents`, `/{id}` | `dispatcher` / `admin` | Retrieve incidents |
 | `PATCH` | `/incidents/{id}/status` | `dispatcher` / `admin` | Record an allowed manual status transition |
 | `GET` | `/incidents/{id}/timeline` | `dispatcher` / `admin` | Read the status audit timeline |
-| `POST` | `/recommend` | Public | OSRM-backed ranking of eligible hospitals or safe refusal with `108/112` guidance |
+| `POST` | `/recommend` | Public | OSRM-backed ranking (`max_distance_km`, `max_results`) or safe `108/112` refusal |
 
-### Capability-to-ML Feature Mapping Policy
-- **Directly mapped:** `ct_scan` → `CT_Scanner`, `icu`/`icu_bed` → `ICU_Bed`, `trauma_bay`/`emergency_dept` → `Emergency_Dept`, `blood_bank` → `Blood_Bank`, `neurosurgery` → `Neurosurgeon`, `orthopedics` → `Orthopaedic_Specialist`.
-- **Explicitly unsupported (no silent aliasing):** `operating_theater`, `cath_lab`, `burn_unit`, `emergency_ventilator`, and unknown custom types return `ml_mapping_status: "unsupported"` with `fallback_mode: true` and `predicted_probability: null`. Deterministic freshness rules remain authoritative.
-
-### Demo Accounts
-
-The following accounts are created by [`seed.py`](seed.py) for the original MetroDemo dataset:
-
-| Username | Password | Role | Hospital |
-|---|---|---|---|
-| `admin_demo` | `admin123` | `admin` | All |
-| `staff_alpha` | `staff123` | `hospital_staff` | `[DEMO] Apex Trauma Center` |
-| `staff_beta` | `staff123` | `hospital_staff` | `[DEMO] City General Hospital` |
-| `dispatcher_demo` | `dispatch123` | `dispatcher` | Read/Dispatch |
-
-Running [`demo_seed.py`](demo_seed.py) instead creates the separate Chennai/Synthetic Demo account set:
+### Demo Accounts (`demo_seed.py`)
 
 | Username | Password | Role | Hospital |
 |---|---|---|---|
@@ -137,8 +153,4 @@ Running [`demo_seed.py`](demo_seed.py) instead creates the separate Chennai/Synt
 | `demo_staff_marina` | `staff123` | `hospital_staff` | `[SYNTHETIC DEMO] Marina Emergency Hospital` |
 | `demo_viewer` | `viewer123` | `viewer` | None |
 
-For Chennai public-directory locations, run `python -c "from tn_hospitals_seed import seed_tamil_nadu_hospitals; seed_tamil_nadu_hospitals('Chennai')"` after configuring the environment. These directory records are approximate location data only; capability statuses remain `Unknown` until authorized staff report them. They are not verified live availability.
-
-### Incident Status Tracking
-
-Dispatchers and admins can update an incident through `open` → `contacted` → `en_route` → `arrived` → `closed`, with cancellation permitted before arrival. Each change is recorded in an audit timeline. These are manual prototype status updates; they do not contact emergency services or confirm hospital dispatch.
+*(Note: Running the legacy [`seed.py`](seed.py) instead creates `admin_demo`, `staff_alpha`, `staff_beta`, and `dispatcher_demo` for the MetroDemo dataset.)*
