@@ -148,8 +148,8 @@ npm run build
 ## 7. Demo and Pitch Links
 
 * **Live Prototype:** [https://trauma-link-demo.vercel.app](https://trauma-link-demo.vercel.app)
-* **2-Minute Demo Video:** `[Add your YouTube / Drive video link here]`
-* **Pitch Deck:** `[Add your Google Slides / Canva / PDF link here]`
+* **2-Minute Demo Video:** (https://drive.google.com/file/d/1Ahz2F7YCCXf9y3vk2g4aV2UXHRN9UnBf/view?usp=sharing)
+* **Pitch Deck:** (https://docs.google.com/presentation/d/1Obl16s0jw2yFOc7yEoo0wURvlX6G13XX/edit?usp=sharing&ouid=104579814099740630836&rtpof=true&sd=true)
 
 ---
 
