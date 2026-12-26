@@ -157,6 +157,9 @@ npm run build
 
 | Name | Role | Contributions |
 |---|---|---|
-| `[Member 1 Name]` | `[e.g., Backend & ML Lead]` | `[FastAPI, freshness engine, OSRM routing, ML integration, tests]` |
-| `[Member 2 Name]` | `[e.g., Frontend & UX Lead]` | `[React UI, Leaflet map, Staff Check-In & Dispatcher workflows]` |
-| `[Member 3 Name]` | `[e.g., Research & Pitch Lead]` | `[Tamil Nadu hospital data, hackathon documentation, demo video & deck]` |
+| Pavan Kumar D | Backend & Safety Logic Lead | FastAPI, database, freshness engine, safety gate |
+| Sharmila B | Frontend & Routing Lead | React screens, Leaflet maps, OSRM road routing |
+| Krishna Pranitha D | Data & AI Lead | Hospital and demo data, staleness model, batch inference |
+| Sakina Najmi | Security, Testing & Deployment Lead | Login and access roles, automated tests, live deployment |
+
+Shared by all four: research, documentation and the pitch.
