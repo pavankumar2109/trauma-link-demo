@@ -2,8 +2,7 @@
 
 **Safety-first trauma hospital capability freshness & road-network routing prototype** for post-crash emergency coordination in Chennai & Tamil Nadu.
 
-> **Safety Disclaimer:** PROTOTYPE ONLY — NEVER delay emergency calls or replace **108/112** dispatcher or qualified clinical judgment. All seeded demo records are clearly labelled **DEMO** data, public-directory hospital locations are intentionally marked **Unknown** (`public_directory_unverified`) until authorized staff check in, and all ML training data in `ml_artifacts/training_dataset.csv` is **SYNTHETIC_SIMULATED**.
-
+> **Safety Disclaimer:** PROTOTYPE ONLY — NEVER delay emergency calls or replace **108/112** dispatcher or qualified clinical judgment.
 ---
 
 ## 1. Theme and Problem
